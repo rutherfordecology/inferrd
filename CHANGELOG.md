@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.107.0 — 2026-12-04
+
+- **LiDAR: tallest trees over a big area.** A new section 4 on the LiDAR
+  tab, for areas too big to load at 1 m, such as a catchment's native
+  forest (✂ the catchment by LCDB Indigenous Forest first).
+  - It reads the 1 m bare ground and surface only under the areas, one
+    0.5 × 0.5 km block at a time, so forest cut from a catchment
+    downloads only the blocks it touches, not the whole catchment.
+  - Heights are worked out at 1 m, power lines and pylons left out as
+    above. Each map cell keeps its tallest point, so tall trees aren't
+    averaged away as they are when a big area loads at 16 m. Cells are
+    as fine as memory allows: 1 m for small areas, 4 m for about
+    10,000 ha of forest.
+  - **Check the size** reads only the files' headers and says how many
+    blocks and how many MB it will download, before anything is read.
+    **Read the LiDAR** shows progress and time to go, and Stop keeps what
+    was read so far.
+  - Results: canopy area at 1 m over 5, 12, 20, 25, 30, 35 and 40 m;
+    the tallest tree tops (the highest point within about 8 m), the top
+    ten as links that zoom to them; and a CSV of up to 200 tree tops.
+  - The pink cut-off is a slider (default 25 m) and redraws at once.
+  - With the cache folder on, a second run reads everything from the
+    folder.
+  - Load LiDAR's "too big" message now points to it.
+
 ## v0.106.0 — 2026-12-04
 
 - **The cache folder now keeps map tiles too.** The aerial basemap tiles
