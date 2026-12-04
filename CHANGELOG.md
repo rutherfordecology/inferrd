@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.106.0 — 2026-12-04
+
+- **The cache folder now keeps map tiles too.** The aerial basemap tiles
+  and Earth Engine's map layers (index preview, change, trend, and the
+  report maps) are kept for a year and read from the folder first.
+  Earth Engine tile links change every visit, so its tiles are matched on
+  the image and colours being drawn plus the tile's position, not the
+  link. The Cache window counts them separately.
+- **LINZ aerial basemap.** A basemap switch at the bottom left of the map
+  picks Esri (world) or LINZ (New Zealand) aerial imagery. The first time
+  LINZ is picked it asks for a LINZ Basemaps API key, which is kept in
+  this browser only, never in the page. The choice is remembered.
+
 ## v0.105.0 — 2026-11-19
 
 - **Cache folder.** A new 💾 Cache button in the header. Pick a folder, on

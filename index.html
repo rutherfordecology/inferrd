@@ -1568,8 +1568,9 @@ table.stats-table tr:last-child td { border-bottom: none; }
       <li>LiDAR, aerial imagery and point clouds: kept for good (published surveys don't change)</li>
       <li>Reference layers, geology and erosion: fetched again after 30 days</li>
       <li>Earth Engine results: kept for a year. Anything that runs up to today is fetched again the next day</li>
+      <li>Map tiles: the aerial basemaps (Esri, LINZ) and Earth Engine's map layers, kept for a year</li>
     </ul>
-    <p>Not kept: the map tiles (the basemap's terms don't allow it, and Earth Engine's links expire within hours). Works in Chrome and Edge. When the drive isn't plugged in, inferrd. just downloads as usual.</p>
+    <p>Works in Chrome and Edge. When the drive isn't plugged in, inferrd. just downloads as usual.</p>
     <p id="cacheState" style="color:var(--text);"></p>
     <p id="cacheSession"></p>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">
@@ -1709,7 +1710,7 @@ table.stats-table tr:last-child td { border-bottom: none; }
 const WORKER_URL = 'https://inferrd-auth.rutherfordecology.workers.dev';
 const EE_PROJECT = 'inferrd-508920';
 
-const APP_VERSION = 'v0.105.0';
+const APP_VERSION = 'v0.106.0';
 document.getElementById('verTag').textContent = APP_VERSION;
 
 /* ── Cache folder ──────────────────────────────────────────────────────
@@ -1855,6 +1856,84 @@ if (window.ee && ee.ComputedObject && ee.ComputedObject.prototype.evaluate) {
   };
 }
 
+// Map tiles. Leaflet and the report maps load tiles as <img>, which fetch()
+// never sees, so they go through tileSrc(): it hands back the folder's copy
+// as a blob URL, or downloads the tile, keeps it and hands that back.
+// Basemap tiles (Esri, LINZ) are matched on their URL, less any API key.
+// Earth Engine tile URLs carry a map ID that changes every visit, so those
+// are matched on the image and its colours (the whole computation, as for
+// evaluate()) plus the tile's z/x/y. getMapId() records which is which.
+const CACHE_TILE_DAYS = 365;
+const EE_TILE_KEYS = new Map(); // urlFormat -> Promise of the computation's hash
+if (window.ee) [ee.Image, ee.FeatureCollection].forEach(C => {
+  const orig = C && C.prototype.getMapId;
+  if (!orig) return;
+  C.prototype.getMapId = function (vis, callback) {
+    if (!CACHE.dir || typeof callback !== 'function') return orig.apply(this, arguments);
+    let full;
+    try { full = this.serialize() + ' ' + JSON.stringify(vis || {}); } catch (e) { return orig.apply(this, arguments); }
+    return orig.call(this, vis, (m, err) => {
+      if (m && m.urlFormat) EE_TILE_KEYS.set(m.urlFormat, cacheHash(full));
+      callback(m, err);
+    });
+  };
+});
+// { rule, key: Promise<string> } for a tile the folder may hold, or null.
+function tileCacheTarget(template, url, z, x, y) {
+  if (EE_TILE_KEYS.has(template)) return { rule: 'eetiles', key: EE_TILE_KEYS.get(template).then(h => 'EE tile ' + h + ' ' + z + '/' + x + '/' + y) };
+  if (url.startsWith('https://server.arcgisonline.com/')) return { rule: 'tiles', key: Promise.resolve('GET ' + url) };
+  if (url.startsWith('https://basemaps.linz.govt.nz/')) return { rule: 'tiles', key: Promise.resolve('GET ' + url.replace(/([?&])api=[^&]*&?/, '$1').replace(/[?&]$/, '')) };
+  return null;
+}
+// Resolves to an image src: a blob URL (revoke it after load) or, when the
+// folder isn't in use or the tile can't be fetched as data, the plain URL.
+async function tileSrc(template, url, z, x, y) {
+  const t = CACHE.dir && tileCacheTarget(template, url, z, x, y);
+  if (!t) return url;
+  try {
+    const key = await t.key;
+    const hit = await cacheRead(t.rule, key);
+    const toBlob = (h) => URL.createObjectURL(new Blob([h.body], { type: (h.meta.h && h.meta.h['content-type']) || 'image/png' }));
+    if (hit && cacheFresh(hit.meta, CACHE_TILE_DAYS)) { CACHE.hits++; CACHE.hitBytes += hit.body.byteLength; cacheShow(); return toBlob(hit); }
+    let res;
+    try { res = await cacheNetFetch(url); }
+    catch (e) { if (hit) { CACHE.stale++; cacheShow(); return toBlob(hit); } return url; }
+    if (res.status !== 200) return url;
+    const ct = res.headers.get('content-type') || '';
+    if (!/^image\//i.test(ct)) return url;
+    const buf = await res.arrayBuffer();
+    cacheWrite(t.rule, key, { s: 200, h: { 'content-type': ct } }, buf);
+    return URL.createObjectURL(new Blob([buf], { type: ct }));
+  } catch (e) { return url; }
+}
+// Sets img.src from tileSrc(), freeing the blob URL once it has loaded.
+function tileImgLoad(img, template, url, z, x, y) {
+  tileSrc(template, url, z, x, y).then(src => {
+    if (src.startsWith('blob:')) {
+      const free = () => URL.revokeObjectURL(src);
+      img.addEventListener('load', free, { once: true });
+      img.addEventListener('error', free, { once: true });
+    }
+    img.src = src;
+  });
+}
+if (window.L && L.TileLayer) {
+  const tileCreate = L.TileLayer.prototype.createTile;
+  L.TileLayer.prototype.createTile = function (coords, done) {
+    if (!CACHE.dir || this instanceof L.TileLayer.WMS) return tileCreate.call(this, coords, done);
+    const url = this.getTileUrl(coords), z = this._getZoomForUrl();
+    if (!tileCacheTarget(this._url, url, z, coords.x, coords.y)) return tileCreate.call(this, coords, done);
+    const tile = document.createElement('img');
+    L.DomEvent.on(tile, 'load', L.Util.bind(this._tileOnLoad, this, done, tile));
+    L.DomEvent.on(tile, 'error', L.Util.bind(this._tileOnError, this, done, tile));
+    if (this.options.crossOrigin || this.options.crossOrigin === '') tile.crossOrigin = this.options.crossOrigin === true ? '' : this.options.crossOrigin;
+    tile.alt = '';
+    tile.setAttribute('role', 'presentation');
+    tileImgLoad(tile, this._url, url, z, coords.x, coords.y);
+    return tile;
+  };
+}
+
 // Folder set-up. A kept folder needs the browser's leave again each visit
 // (Chrome can remember "allow on every visit"), which needs a click.
 async function cacheUse(h) {
@@ -1946,18 +2025,18 @@ document.getElementById('cacheSizeBtn').addEventListener('click', async () => {
   try {
     const parts = [];
     let total = 0;
-    for (const id of ['linz', 'pointcloud', 'layers', 'ee']) {
+    for (const id of ['linz', 'pointcloud', 'layers', 'ee', 'tiles', 'eetiles']) {
       let s = { n: 0, bytes: 0 };
       try { s = await cacheSize(await CACHE.dir.getDirectoryHandle(id)); } catch (e) { if (e.name !== 'NotFoundError') throw e; }
       total += s.bytes;
-      if (s.n) parts.push({ linz: 'LiDAR and imagery', pointcloud: 'point clouds', layers: 'layers and geology', ee: 'Earth Engine results' }[id] + ' ' + cacheMb(s.bytes) + ' (' + cacheN(s.n, 'file', 'files') + ')');
+      if (s.n) parts.push({ linz: 'LiDAR and imagery', pointcloud: 'point clouds', layers: 'layers and geology', ee: 'Earth Engine results', tiles: 'basemap tiles', eetiles: 'Earth Engine map tiles' }[id] + ' ' + cacheMb(s.bytes) + ' (' + cacheN(s.n, 'file', 'files') + ')');
     }
     out.textContent = parts.length ? 'Kept: ' + cacheMb(total) + '. ' + parts.join('; ') + '.' : 'The folder is empty.';
   } catch (e) { out.textContent = 'Couldn\'t count: ' + e.message; }
 });
 document.getElementById('cacheClearBtn').addEventListener('click', async () => {
   if (!CACHE.dir || !confirm('Delete everything inferrd. has kept in "' + CACHE.dir.name + '"? Other files in the folder are left alone.')) return;
-  for (const id of ['linz', 'pointcloud', 'layers', 'ee']) {
+  for (const id of ['linz', 'pointcloud', 'layers', 'ee', 'tiles', 'eetiles']) {
     try { await CACHE.dir.removeEntry(id, { recursive: true }); } catch (e) { if (e.name !== 'NotFoundError') cacheTrouble(e); }
   }
   document.getElementById('cacheSizeOut').textContent = 'Cleared.';
@@ -2086,11 +2165,32 @@ function setStatus(kind, msg) {
 // Zoom goes to 22 for close-up LiDAR: past 19 the basemap's own tiles are
 // enlarged (blurrier), and the Earth Engine layers' past 20.
 const map = L.map('map', { zoomControl: true, maxZoom: 22 }).setView([-41.0, 173.0], 6);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+const basemapEsri = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
   attribution: 'Esri, Maxar, Earthstar Geographics',
   maxNativeZoom: 19,
   maxZoom: 22
-}).addTo(map);
+});
+// LINZ aerial basemap (New Zealand only, CC BY 4.0). Its API key lives in
+// this browser's storage, never in the page: the repo is public and the key
+// is a personal one. Asked for the first time LINZ is picked.
+const LINZ_KEY_STORE = 'inferrd-linz-basemaps-key', BASEMAP_STORE = 'inferrd-basemap';
+const basemapLinz = L.tileLayer('https://basemaps.linz.govt.nz/v1/tiles/aerial/WebMercatorQuad/{z}/{x}/{y}.webp?api={k}', {
+  k: () => localStorage.getItem(LINZ_KEY_STORE) || '',
+  attribution: '<a href="https://basemaps.linz.govt.nz/" target="_blank" rel="noopener">LINZ</a> CC BY 4.0',
+  maxZoom: 22
+});
+const BASEMAPS = { 'Aerial: Esri (world)': basemapEsri, 'Aerial: LINZ (NZ)': basemapLinz };
+(localStorage.getItem(BASEMAP_STORE) === 'linz' && localStorage.getItem(LINZ_KEY_STORE) ? basemapLinz : basemapEsri).addTo(map);
+L.control.layers(BASEMAPS, null, { position: 'bottomleft' }).addTo(map);
+map.on('baselayerchange', (e) => {
+  if (e.layer === basemapLinz && !localStorage.getItem(LINZ_KEY_STORE)) {
+    const k = (prompt('LINZ Basemaps API key (kept in this browser only):') || '').trim();
+    if (!k) { map.removeLayer(basemapLinz); basemapEsri.addTo(map); localStorage.setItem(BASEMAP_STORE, 'esri'); return; }
+    localStorage.setItem(LINZ_KEY_STORE, k);
+    basemapLinz.redraw();
+  }
+  localStorage.setItem(BASEMAP_STORE, e.layer === basemapLinz ? 'linz' : 'esri');
+});
 
 const drawnItems = new L.FeatureGroup();
 map.addLayer(drawnItems);
@@ -4444,7 +4544,7 @@ function conditionMapPng(c) {
         img.crossOrigin = 'anonymous';
         img.onload = () => { g.drawImage(img, tx * 256 - x0, ty * 256 - y0); resolve(true); };
         img.onerror = () => resolve(false);
-        img.src = MAP_TILE_URL.replace('{z}', z).replace('{x}', tx).replace('{y}', ty);
+        tileImgLoad(img, MAP_TILE_URL, MAP_TILE_URL.replace('{z}', z).replace('{x}', tx).replace('{y}', ty), z, tx, ty);
       }));
     }
   }
@@ -4544,7 +4644,7 @@ function tileCanvas(urlFormat, bb, maxSide, maxZoom) {
         img.crossOrigin = 'anonymous';
         img.onload = () => { g.drawImage(img, tx * 256 - x0, ty * 256 - y0); resolve(true); };
         img.onerror = () => resolve(false);
-        img.src = urlFormat.replace('{z}', z).replace('{x}', tx).replace('{y}', ty);
+        tileImgLoad(img, urlFormat, urlFormat.replace('{z}', z).replace('{x}', tx).replace('{y}', ty), z, tx, ty);
       }));
     }
   }
