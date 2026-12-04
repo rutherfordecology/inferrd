@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.108.0 — 2026-12-04
+
+- **Cut an area by some classes of a reference layer.** In the ✂ dialog,
+  a reference layer now has **Pick classes…**: it lists the layer's
+  classes under the area (for LCDB, the 2023 land cover: Indigenous
+  Forest, Mānuka and/or Kānuka and so on) with how many shapes each has,
+  and the cut keeps only the ticked ones. The ticks are remembered for
+  that layer.
+  - A big area holds more shapes than LRIS returns at once (1,000), which
+    used to stop the cut. The shapes are now fetched a quarter of the box
+    at a time, and quarters of those, only where the area is, up to 64
+    requests; shapes on the edge of two quarters are kept once.
+  - Keeping the inside of many shapes cuts each one on its own instead of
+    merging them all first, so a catchment's forest cuts quickly.
+
 ## v0.107.0 — 2026-12-04
 
 - **LiDAR: tallest trees over a big area.** A new section 4 on the LiDAR

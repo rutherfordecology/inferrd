@@ -1727,7 +1727,7 @@ table.stats-table tr:last-child td { border-bottom: none; }
 const WORKER_URL = 'https://inferrd-auth.rutherfordecology.workers.dev';
 const EE_PROJECT = 'inferrd-508920';
 
-const APP_VERSION = 'v0.107.0';
+const APP_VERSION = 'v0.108.0';
 document.getElementById('verTag').textContent = APP_VERSION;
 
 /* ── Cache folder ──────────────────────────────────────────────────────
@@ -10333,6 +10333,58 @@ async function refCut(id, area, keep) {
   const feats = await window._layersFeaturesIn(id, area.geojson.geometry);
   return turfCut(area.geojson.geometry, feats.map(f => f.geometry), keep);
 }
+// Keeping the inside of many shapes that don't overlap (a land cover
+// map): each shape cut on its own, no union of hundreds of polygons.
+function turfCutEach(areaGeom, geoms, onStep) {
+  const af = turf.feature(areaGeom), ab = turf.bbox(af), out = [];
+  geoms.forEach((g, i) => {
+    if (!g || !/Polygon/.test(g.type)) return;
+    const f = turf.feature(g), b = turf.bbox(f);
+    if (b[0] > ab[2] || b[2] < ab[0] || b[1] > ab[3] || b[3] < ab[1]) return;
+    try { const x = turf.intersect(af, f); if (x) out.push(...cutPolys(x.geometry)); } catch (e) { console.warn('[inferrd] a shape could not be cut', e); }
+    if (onStep) onStep(i + 1, geoms.length);
+  });
+  return out.length ? { type: 'MultiPolygon', coordinates: out } : null;
+}
+// Every shape of a reference layer under an area. A service that returns
+// only so many at once (LRIS: 1,000) is asked again for each quarter of
+// the box, and so on down, skipping quarters off the area. Shapes on a
+// quarter's edge come back twice and are kept once.
+const CUT_MAX_REQUESTS = 64;
+async function refFeaturesAll(id, area, onProgress) {
+  const ag = area.geojson, seen = new Set(), feats = [];
+  let requests = 0;
+  const rect = (b) => ({ type: 'Polygon', coordinates: [[[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [b[0], b[1]]]] });
+  async function get(b, depth) {
+    const r = rect(b);
+    if (depth && !turf.booleanIntersects(turf.feature(r), ag)) return;
+    if (++requests > CUT_MAX_REQUESTS) throw new Error('the layer has too many shapes here to fetch (over ' + CUT_MAX_REQUESTS + ' requests); cut a smaller area first');
+    if (onProgress) onProgress(requests, feats.length);
+    let got;
+    try { got = await window._layersFeaturesIn(id, depth ? r : ag.geometry); }
+    catch (err) {
+      if (!/more (than \d+ )?features/i.test(String(err && err.message)) || depth >= 6) throw err;
+      const mx = (b[0] + b[2]) / 2, my = (b[1] + b[3]) / 2;
+      for (const q of [[b[0], b[1], mx, my], [mx, b[1], b[2], my], [b[0], my, mx, b[3]], [mx, my, b[2], b[3]]]) await get(q, depth + 1);
+      return;
+    }
+    got.forEach(f => {
+      const c = f.geometry.coordinates, k = JSON.stringify(f.properties) + '|' + JSON.stringify(c && c[0] && c[0][0] && c[0][0].slice ? c[0][0].slice(0, 2) : c && c[0]);
+      if (!seen.has(k)) { seen.add(k); feats.push(f); }
+    });
+  }
+  await get(turf.bbox(ag), 0);
+  return { feats, requests };
+}
+// What a shape is called for picking: its layer's first label field
+// (LCDB: the 2023 class), else its label.
+function refClassOf(l, f) {
+  const p = f.properties || {};
+  for (const k of (l.labelFields || [])) if (p[k] != null && String(p[k]).trim() !== '') return String(p[k]).trim();
+  return f.label || l.name;
+}
+let cutRef = null; // { v, areaId, feats, groups: [{ name, n }] } once listed
+const cutPickKey = (v) => 'inferrd.cutPick.' + v;
 // Polygons out of whatever a cut returns, leaving out slivers under 1 m².
 function cutPolys(g) {
   if (!g) return [];
@@ -10410,13 +10462,43 @@ function renderCutWhat() {
   const el = document.getElementById('cutWhat'), v = cutSel.value;
   const s = CUT_EE.find(x => 'ee:' + x.id === v);
   if (!v) { el.innerHTML = '<div class="field-hint">No layer to cut by yet.</div>'; return; }
-  if (!s) { el.innerHTML = '<div class="field-hint">All of the layer\'s shapes that touch the area. To cut to just one, click it on the map and use "Cut areas to this".</div>'; return; }
+  if (!s) {
+    const listed = cutRef && cutRef.v === v && cutRef.area === cutArea && cutRef.geo === cutArea.geojson;
+    if (!listed) {
+      el.innerHTML = '<div class="field-hint">All of the layer\'s shapes that touch the area, or only some classes of them: <button class="dl-btn" type="button" id="cutListBtn" style="padding:2px 8px;">Pick classes…</button> (LCDB: Indigenous Forest, say). To cut to just one shape, click it on the map and use "Cut areas to this".</div>';
+      document.getElementById('cutListBtn').addEventListener('click', cutListClasses);
+      return;
+    }
+    let saved = [];
+    try { saved = JSON.parse(localStorage.getItem(cutPickKey(v)) || '[]') || []; } catch (e) {}
+    el.innerHTML = '<label class="f">Classes <span style="font-weight:400;text-transform:none;letter-spacing:0;">(' + cutRef.feats.length.toLocaleString('en-NZ') + ' shapes touch the area)</span></label><div class="cut-classes">' + cutRef.groups.map(g =>
+      '<label><input type="checkbox" value="' + escHtml(g.name).replace(/"/g, '&quot;') + '"' + (saved.includes(g.name) ? ' checked' : '') + '>' + escHtml(g.name) + ' <span style="color:var(--text3);">(' + g.n + ')</span></label>').join('') + '</div>';
+    return;
+  }
   if (s.classes) el.innerHTML = '<label class="f">Classes</label><div class="cut-classes">' + s.classes.map(c =>
     '<label><input type="checkbox" value="' + c.v + '"><span class="legend-sw" style="background:' + c.color + ';margin:0;"></span>' + escHtml(c.label) + '</label>').join('') + '</div>';
   else if (s.threshold) el.innerHTML = '<label class="f" for="cutThr">' + escHtml(s.threshold.label) + '</label><input type="number" id="cutThr" value="' + s.threshold.value + '" step="' + s.threshold.step + '" style="width:90px;"> ' + s.threshold.unit;
   else el.innerHTML = '<div class="field-hint">Wherever the layer has ' + escHtml(s.what) + ', at ' + s.scale + ' m.</div>';
 }
 cutSel.addEventListener('change', () => { setCutStatus('', ''); renderCutWhat(); });
+async function cutListClasses() {
+  const v = cutSel.value, area = cutArea, l = window._layersRegister().layers.find(x => 'ref:' + x.id === v);
+  if (!l || !area) return;
+  const btn = document.getElementById('cutListBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const { feats, requests } = await refFeaturesAll(l.id, area, (n, have) => setCutStatus('info', 'Fetching ' + l.name + ' shapes' + (n > 1 ? ' in smaller pieces: request ' + n + ', ' + have.toLocaleString('en-NZ') + ' shapes so far' : '') + '…'));
+    if (cutSel.value !== v || cutArea !== area) return;
+    const count = new Map();
+    feats.forEach(f => { const c = refClassOf(l, f); count.set(c, (count.get(c) || 0) + 1); });
+    cutRef = { v, area, geo: area.geojson, feats, groups: [...count].map(([name, n]) => ({ name, n })).sort((p, q) => p.name.localeCompare(q.name)) };
+    setCutStatus(feats.length ? 'success' : 'warning', feats.length ? feats.length.toLocaleString('en-NZ') + ' shapes in ' + cutRef.groups.length + ' classes' + (requests > 1 ? ', fetched in ' + requests + ' requests' : '') + '. Tick the ones to keep.' : 'No ' + l.name + ' shapes touch ' + area.name + '.');
+    renderCutWhat();
+  } catch (err) {
+    setCutStatus('error', 'Couldn\'t list the classes: ' + (err && err.message ? err.message : err));
+    if (btn) btn.disabled = false;
+  }
+}
 document.getElementById('cutMode').addEventListener('click', (e) => {
   const b = e.target.closest('[data-keep]');
   if (!b) return;
@@ -10452,7 +10534,16 @@ document.getElementById('cutGo').addEventListener('click', async () => {
     } else {
       const l = window._layersRegister().layers.find(x => 'ref:' + x.id === v);
       source = what = l.name;
-      geom = await refCut(l.id, area, keep);
+      if (cutRef && cutRef.v === v && cutRef.area === area && cutRef.geo === area.geojson) {
+        const picked = [...cutDlg.querySelectorAll('.cut-classes input:checked')].map(i => i.value);
+        if (!picked.length) throw new Error('tick at least one class');
+        try { localStorage.setItem(cutPickKey(v), JSON.stringify(picked)); } catch (e) {}
+        const geoms = cutRef.feats.filter(f => picked.includes(refClassOf(l, f))).map(f => f.geometry);
+        what = picked.length > 2 ? picked.slice(0, 2).join(', ') + ' and ' + (picked.length - 2) + ' more' : picked.join(' and ');
+        source = l.name + ': ' + picked.join(', ');
+        await new Promise(r => setTimeout(r, 0));
+        geom = keep ? turfCutEach(area.geojson.geometry, geoms) : turfCut(area.geojson.geometry, geoms, false);
+      } else geom = await refCut(l.id, area, keep);
     }
     cutLast = v;
     if (!areas.includes(area)) throw new Error(area.name + ' has been removed');
