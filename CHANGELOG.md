@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.110.0 — 2026-12-08
+
+- **GPX waypoints come in too.** A GPX of waypoints only, such as a
+  trapline, used to be refused. Each waypoint is now a 4 m circle round
+  it (private layers draw only lines and shapes; click one for its name
+  and description), and the numbered waypoints of each line ("Rimu 1",
+  "Rimu 2"…) are joined in number order, so the line can be measured
+  against the LiDAR tall trees. The join is only the number order, not
+  the walked track. Files with tracks or routes keep those as the lines,
+  with their waypoints as circles.
+
 ## v0.109.0 — 2026-12-08
 
 - **GPX files as private layers.** The Layers box on the Inputs tab now
