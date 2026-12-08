@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.114.0 — 2026-12-08
+
+- **Layers can start off in a Louped site.** The Louped tab lists the
+  site's layers under **On when the site opens**; untick one and it is
+  still in the site, in its Layers list, but switched off until the
+  client turns it on (Louped viewer v0.21.0). Everything starts on as
+  before unless unticked. The 3D flags follow the Points of interest
+  layer: off with it, back when it is switched on. Put the site online
+  again for the client to see the change.
+
 ## v0.113.0 — 2026-12-08
 
 - **Louped viewer v0.20.0: flags in 3D.** Points of interest sent to a

@@ -211,7 +211,7 @@ input[type=search] { width: 100%; font: 12.5px var(--f-body); color: var(--ink);
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js"></script>
 <script>
-const VIEWER_VERSION = 'v0.20.0';
+const VIEWER_VERSION = 'v0.21.0';
 const LOOKLIKE = 'https://occurd.rutherfordecology.co.nz/looklike/';
 const CAMERA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg>';
 const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -292,6 +292,7 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
 
   // ── Layers: each package layer gets its own pane, top of the map first ──
   const L_ = []; // { key, name, group, on, op, kind, layer, fc, style, legend, swatch }
+  const startOff = new Set(job.off || []); // layers in the site but off when it opens
   let z = 640;
   const pane = (key) => { map.createPane(key); map.getPane(key).style.zIndex = z--; return key; };
   // A line never takes a fill (Leaflet would fill it as if it were closed)
@@ -399,12 +400,12 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
       if (l.kind === 'image') {
         // Pictures on the web map's grid, each with its bounds; drawn crisp when zoomed right in
         const cols = (l.legend || []).map(x => x[0]).filter(Boolean).slice(0, 4);
-        L_.push({ key, name: l.name, group: l.group || 'Layers', on: l.on !== false, op: l.opacity ?? 1, kind: 'image', notes: l.notes, legend: l.legend || [], src: l.source, pack: p,
+        L_.push({ key, name: l.name, group: l.group || 'Layers', on: l.on !== false && !startOff.has(l.id), op: l.opacity ?? 1, kind: 'image', notes: l.notes, legend: l.legend || [], src: l.source, pack: p,
           layer: L.layerGroup((l.images || []).map(im => L.imageOverlay(src(p.dir + '/' + im.file), im.bounds, { pane: key, interactive: false, opacity: l.opacity ?? 1 }))),
           swatch: 'background:' + (cols.length > 1 ? 'linear-gradient(90deg,' + cols.join(',') + ')' : cols[0] || '#888') });
         return;
       }
-      L_.push({ key, name: l.name, group: l.group || 'Layers', on: l.on !== false, op: l.opacity ?? 1, kind: 'vector', fc: p.layerFc[i], style: l.style, notes: l.notes, legend: l.legend || [], src: l.source, pack: p, flags: !!l.flags });
+      L_.push({ key, name: l.name, group: l.group || 'Layers', on: l.on !== false && !startOff.has(l.id), op: l.opacity ?? 1, kind: 'vector', fc: p.layerFc[i], style: l.style, notes: l.notes, legend: l.legend || [], src: l.source, pack: p, flags: !!l.flags });
     });
   });
   map.on('zoomend', () => L_.filter(e => e.kind === 'image').forEach(e => e.layer.eachLayer(o => { const el = o.getElement(); if (el) el.style.imageRendering = map.getZoom() >= 19 ? 'pixelated' : ''; })));
@@ -584,10 +585,11 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
     try { v3o.sides = localStorage.getItem('louped.v3dSides') !== '0'; v3o.dark = localStorage.getItem('louped.v3dDark') === '1'; v3o.flags = localStorage.getItem('louped.v3dFlags') !== '0'; } catch (e) {}
     // Points of interest (a layer the package marks flags: true) stand up
     // from the model as named flags on poles, as in inferrd.'s own 3D view.
-    const FLAGS = L_.filter(e => e.flags && e.fc).flatMap(e => e.fc.features.filter(f => f.geometry && f.geometry.type === 'Point')
+    // Only while their layer is on, so a layer that starts off has no flags until switched on.
+    const FLAGS = () => L_.filter(e => e.flags && e.fc && e.on).flatMap(e => e.fc.features.filter(f => f.geometry && f.geometry.type === 'Point')
       .map(f => ({ lng: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], name: String((f.properties || {})._label || (f.properties || {}).name || '').trim() })));
     const FLAG_PX = 22, POLE_FRAC = 0.1; // flag height on screen; pole height as a share of the model's width
-    $3('v3dFlagsLbl').hidden = !FLAGS.length;
+    $3('v3dFlagsLbl').hidden = !L_.some(e => e.flags);
     const bg = () => v3o.dark ? 0x000000 : 0xdfe6ea, wire = () => v3o.dark ? 0xc8c8c8 : 0x000000;
     const say = (t) => { msg.hidden = !t; msg.textContent = t || ''; };
     const hasDsm = TER.every(t => t.dsm);
@@ -873,7 +875,7 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
       flagsClear();
       if (!v3 || !v3.S || !v3o.flags) return 0;
       let n = 0;
-      FLAGS.forEach(p => {
+      FLAGS().forEach(p => {
         const [X, Y] = toNz(p.lng, p.lat);
         const d = v3.S.find(d => X >= d.g.x0 && X <= d.g.x1 && Y >= d.g.y0 && Y <= d.g.y1);
         const z = d ? heightAt(d, d[v3.model], X, Y) : NaN;
