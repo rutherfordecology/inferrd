@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.118.0 — 2026-12-08
+
+- **Trees go into the Louped point cloud.** The trees the Point cloud tab
+  finds go in with the cloud: each point keeps the tree it belongs to, and
+  each tree its position, height, crown area and colour. The tick on the
+  Louped tab says how many trees. It costs 2 bytes a point, so under the
+  same 20 MB limit a cloud with true colour now keeps about 1.5 million
+  points rather than 1.8 million.
+- **A site can open on the 3D view or the point cloud.** The Louped tab
+  has an **Opens on** choice (Map, 3D view, Point cloud: only those the
+  site has), saved in the site's `job.json` as `view`. The client can
+  still close it and use the map.
+- **Louped viewer v0.23.0.** The point cloud has a **Trees** colouring
+  (each tree its own colour, the colours inferrd. uses; grey below the
+  crowns, brown ground). Clicking a point shows its height above ground,
+  elevation and class, and the tree's height and crown area if it is in
+  one. The viewer opens on the view the site's `view` names.
+
 ## v0.117.0 — 2026-12-08
 
 - **A point cloud can go in a Louped site, with a fixed size limit.** With
