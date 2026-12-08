@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.116.0 — 2026-12-08
+
+- **LiDAR ground change is its own layer.** With two surveys loaded,
+  ground change (the latest bare ground less the earliest) used to be one
+  of the LiDAR layer's views, so it could not be on with vegetation height
+  change. It is now a layer of its own in the Layers panel, **LiDAR ground
+  change**, on with whatever the LiDAR layer shows, with its own opacity,
+  order, legend and loupe tick for Louped sites. The Ground change button
+  under 3 · Layer is gone; the ground change table and the 3D view's
+  Ground change colouring are as before; the 3D view's "As on the map"
+  drapes it too. In a Louped site it keeps the id the Ground change view
+  had, so updating a site refreshes its ground change layer rather than
+  adding a second.
+
 ## v0.115.0 — 2026-12-08
 
 - **The map's on and off carry over to the Louped site.** A layer with

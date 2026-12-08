@@ -760,10 +760,6 @@ table.stats-table tr:last-child td { border-bottom: none; }
             <span class="mode-name">Height change</span>
             <span class="mode-desc">Vegetation height: latest survey less the earliest</span>
           </button>
-          <button class="mode-btn" data-layer="gchange" type="button" role="radio" aria-checked="false" style="display:none;">
-            <span class="mode-name">Ground change</span>
-            <span class="mode-desc">Bare ground: latest survey less the earliest. Slips, erosion, silt, earthworks</span>
-          </button>
         </div>
         <div class="field" id="lidarShowField" style="margin-top:0.7rem;display:none;">
           <label>Show on map</label>
@@ -1728,7 +1724,7 @@ table.stats-table tr:last-child td { border-bottom: none; }
 const WORKER_URL = 'https://inferrd-auth.rutherfordecology.workers.dev';
 const EE_PROJECT = 'inferrd-508920';
 
-const APP_VERSION = 'v0.115.0';
+const APP_VERSION = 'v0.116.0';
 document.getElementById('verTag').textContent = APP_VERSION;
 
 /* ── Cache folder ──────────────────────────────────────────────────────
@@ -6449,9 +6445,10 @@ function syncLidarControls() {
   // Height change needs two loaded surveys with vegetation height; ground
   // change, two with a ground model.
   const canChange = lidarSets.some(d => d.change), canGChange = lidarSets.some(d => d.gchange);
-  if ((!canChange && lidarLayer === 'change') || (!canGChange && lidarLayer === 'gchange')) lidarLayer = 'height';
+  // Ground change is its own map layer (LiDAR ground change), so it can be
+  // on with any of these, height change included.
+  if ((!canChange && lidarLayer === 'change') || lidarLayer === 'gchange') lidarLayer = 'height';
   document.querySelector('#lidarLayerBtns [data-layer="change"]').style.display = canChange ? '' : 'none';
-  document.querySelector('#lidarLayerBtns [data-layer="gchange"]').style.display = canGChange ? '' : 'none';
   document.querySelectorAll('#lidarLayerBtns .mode-btn').forEach(b => {
     const needsDsm = b.dataset.layer === 'height' || b.dataset.layer === 'dsm';
     b.disabled = needsDsm && picked.length && !hasDsm;
@@ -6526,6 +6523,7 @@ function clearLidar() {
   mapStack.refresh('lidar_contours');
   lidarEmergeShown = [];
   mapStack.refresh('lidar_emergents');
+  mapStack.refresh('lidar_gchange');
   document.getElementById('lidarContent').style.display = 'none';
   document.getElementById('lidarEmpty').style.display = '';
   map.closePopup();
@@ -6691,6 +6689,7 @@ function renderLidarLayers() {
   renderLidarLegend();
   mapStack.refresh('lidar_contours');
   mapStack.refresh('lidar_emergents');
+  mapStack.refresh('lidar_gchange');
 }
 // Loss red, gain blue; the middle (under 0.5 m either way) is left grey.
 const LIDAR_CHANGE_RAMP = [[-10, '#8e0d1c'], [-4, '#d6604d'], [-0.5, '#f4c6b2'], [0.5, '#c6dbef'], [4, '#4393c3'], [10, '#08306b']];
@@ -6780,8 +6779,23 @@ function lidarSetRgba(d, hLut, eLut, cLut, as) {
 }
 const lidarLuts = () => [lidarHeightLut(), rampLut(LIDAR_ELEV_RAMP, 0, 1, 256), rampLut(LIDAR_CHANGE_RAMP, -10, 10, 201)];
 function renderLidarSet(d, hLut, eLut, cLut) {
+  const { cv, bounds } = lidarWarp(d, lidarSetRgba(d, hLut, eLut, cLut));
+  const runId = lidarRunId;
+  cv.toBlob(blob => {
+    if (runId !== lidarRunId || !lidarSets.includes(d) || !lidarSetShown(d)) return;
+    const url = URL.createObjectURL(blob);
+    if (d.overlay) { d.overlay.setUrl(url); d.overlay.setBounds(bounds); }
+    else { d.overlay = L.imageOverlay(url, bounds, { pane: 'lidarPane', interactive: false }).addTo(map); lidarSharpen(); }
+    mapStack.present('lidar', true);
+    mapStack.render();
+    if (d.overlayUrl) setTimeout(URL.revokeObjectURL.bind(URL, d.overlayUrl), 1000);
+    d.overlayUrl = url;
+  }, 'image/png');
+}
+// One area's colours (rgba over its NZTM grid) warped into the map's Web
+// Mercator → { cv: a canvas, bounds }, to sit exactly on the basemap.
+function lidarWarp(d, rgba) {
   const g = d.grid;
-  const rgba = lidarSetRgba(d, hLut, eLut, cLut);
   const [w, s, e, nn] = turf.bbox(d.geojson);
   const crs = L.CRS.EPSG3857;
   const p0 = crs.project(L.latLng(s, w)), p1 = crs.project(L.latLng(nn, e));
@@ -6818,19 +6832,29 @@ function renderLidarSet(d, hLut, eLut, cLut) {
     }
   }
   ctx.putImageData(img, 0, 0);
-  const runId = lidarRunId;
-  cv.toBlob(blob => {
-    if (runId !== lidarRunId || !lidarSets.includes(d) || !lidarSetShown(d)) return;
-    const url = URL.createObjectURL(blob);
-    const bounds = L.latLngBounds([s, w], [nn, e]);
-    if (d.overlay) { d.overlay.setUrl(url); d.overlay.setBounds(bounds); }
-    else { d.overlay = L.imageOverlay(url, bounds, { pane: 'lidarPane', interactive: false }).addTo(map); lidarSharpen(); }
-    mapStack.present('lidar', true);
-    mapStack.render();
-    if (d.overlayUrl) setTimeout(URL.revokeObjectURL.bind(URL, d.overlayUrl), 1000);
-    d.overlayUrl = url;
-  }, 'image/png');
+  return { cv, bounds: L.latLngBounds([s, w], [nn, e]) };
 }
+
+// Ground change (the latest bare ground less the earliest) as a map layer of
+// its own, so it can be on with vegetation height or height change.
+map.createPane('lidar_gchangePane');
+mapStack.add({ key: 'lidar_gchange', tab: 'LiDAR', rank: 8, op: 1, on: true, pane: 'lidar_gchangePane',
+  swatch: 'linear-gradient(90deg, ' + LIDAR_CHANGE_RAMP.map(x => x[1]).join(', ') + ')', name: 'LiDAR ground change',
+  notes: 'Bare ground: the latest survey less the earliest, cell by cell. Slips, erosion, silt, earthworks.',
+  available: () => lidarSets.some(d => d.gchange),
+  draw: async (pane) => {
+    const sets = lidarSets.filter(d => d.gchange), luts = lidarLuts(), run = lidarRunId, overlays = [];
+    for (const d of sets) {
+      const { cv, bounds } = lidarWarp(d, lidarSetRgba(d, ...luts, 'gchange'));
+      const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+      if (run !== lidarRunId) return null;
+      overlays.push(L.imageOverlay(URL.createObjectURL(blob), bounds, { pane, interactive: false }));
+    }
+    const a = sets[0] && sets[0].gchangeFrom && sets[0].gchangeFrom.survey, b = sets[0] && sets[0].survey;
+    return { layer: L.layerGroup(overlays),
+      legend: [[LIDAR_CHANGE_RAMP[0][1], 'Ground lower (to −10 m)'], ['#c8c8c8', 'Under ' + LIDAR_GCHANGE_NOISE_M + ' m either way'], [LIDAR_CHANGE_RAMP[LIDAR_CHANGE_RAMP.length - 1][1], 'Ground higher (to +10 m)']],
+      note: a && b ? b.title + ' less ' + a.title + '.' : '' };
+  } });
 
 // From zoom 19 the browser stops smoothing the LiDAR images, so the 1 m
 // cells keep hard edges; further out, smoothing keeps them from shimmering.
@@ -7594,6 +7618,10 @@ async function v3dMapCanvas(d, sc, live, say) {
     let drew = false;
     if (s.key === 'lidar') {
       if (lidarSetShown(d)) { tctx.drawImage(v3dGridCanvas(d, lidarSetRgba(d, ...lidarLuts()), sc), 0, 0); drew = true; }
+    } else if (s.key === 'lidar_gchange') {
+      // Held on the area's latest set, on the same grid as the others
+      const gd = d.gchange ? d : lidarSets.find(x => x.areaId === d.areaId && x.gchange);
+      if (gd) { tctx.drawImage(v3dGridCanvas(gd, lidarSetRgba(gd, ...lidarLuts(), 'gchange'), sc), 0, 0); drew = true; }
     } else {
       const ls = [];
       map.eachLayer(l => { if (l.options && l.options.pane === s.pane && (l instanceof L.TileLayer || l instanceof L.Path)) ls.push(l); });
@@ -11503,7 +11531,8 @@ const LOUPED_LICENCES = {
   'lidar': Object.assign({ attribution: 'Derived from LINZ LiDAR, Toitū Te Whenua' }, LIC_CCBY4),
   'lidar_contours': Object.assign({ attribution: 'Derived from LINZ LiDAR, Toitū Te Whenua' }, LIC_CCBY4),
   'lidar_emergents': Object.assign({ attribution: 'Derived from LINZ LiDAR, Toitū Te Whenua' }, LIC_CCBY4),
-  'lidar_contours_dsm': Object.assign({ attribution: 'Derived from LINZ LiDAR, Toitū Te Whenua' }, LIC_CCBY4)
+  'lidar_contours_dsm': Object.assign({ attribution: 'Derived from LINZ LiDAR, Toitū Te Whenua' }, LIC_CCBY4),
+  'lidar_gchange': Object.assign({ attribution: 'Derived from LINZ LiDAR, Toitū Te Whenua' }, LIC_CCBY4)
 };
 // Earth Engine layers: each dataset is open, but the pictures are computed
 // on Earth Engine under inferrd.'s non-commercial registration, so they are
