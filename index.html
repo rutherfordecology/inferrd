@@ -1728,7 +1728,7 @@ table.stats-table tr:last-child td { border-bottom: none; }
 const WORKER_URL = 'https://inferrd-auth.rutherfordecology.workers.dev';
 const EE_PROJECT = 'inferrd-508920';
 
-const APP_VERSION = 'v0.114.0';
+const APP_VERSION = 'v0.115.0';
 document.getElementById('verTag').textContent = APP_VERSION;
 
 /* ── Cache folder ──────────────────────────────────────────────────────
@@ -2566,6 +2566,8 @@ const mapStack = (() => {
       render();
     },
     setOn,
+    // Drawn now if it's on and waiting to be (a Louped update needs it drawn)
+    async drawNow(key) { const e = E[key]; if (e && e.on && e.draw && e.stale) await draw(e); },
     // The data behind the drawn layers whose key starts with prefix changed.
     refresh(prefix) {
       Object.values(E).forEach(e => { if (e.draw && (!prefix || e.key.indexOf(prefix) === 0)) draw(e); });
@@ -12324,11 +12326,12 @@ window.mapPick = {
 function lpPlan() {
   const s = LP.cur, listed = mapStack.listed(), on = new Set(mapStack.shown().map(x => x.key));
   const picked = listed.filter(k => window.mapPick.has(k));
-  const take = picked.filter(k => on.has(k)), off = picked.filter(k => !on.has(k));
-  const add = s ? take.filter(k => !lpInSite(s, k)) : take, refresh = s ? take.filter(k => lpInSite(s, k)) : [];
+  // Ticked layers switched off on the map go in too, switched off in the site
+  const take = picked.filter(k => on.has(k)), off = picked.filter(k => !on.has(k)), send = take.concat(off);
+  const add = s ? send.filter(k => !lpInSite(s, k)) : send, refresh = s ? send.filter(k => lpInSite(s, k)) : [];
   const unticked = new Set(listed.filter(k => !window.mapPick.has(k)).map(lpIdOf));
   const seen = new Set(), drop = s ? ((s.m && s.m.layers) || []).concat((s.m && s.m.records) || []).filter(l => l.id && unticked.has(l.id) && !seen.has(l.id) && seen.add(l.id)) : [];
-  return { take, off, add, refresh, drop, name: (k) => mapStack.describe(k).name };
+  return { take, off, send, add, refresh, drop, name: (k) => mapStack.describe(k).name };
 }
 // The Layers panel's own button
 function lpFoot() {
@@ -12337,7 +12340,7 @@ function lpFoot() {
   let foot = document.getElementById('lpFootSlot');
   if (!foot) { foot = document.createElement('div'); foot.id = 'lpFootSlot'; foot.style.marginTop = '6px'; host.appendChild(foot); }
   const s = LP.cur, p = areas.length ? lpPlan() : null;
-  const n = p ? (s ? p.add.length + p.drop.length : p.take.length) : 0;
+  const n = p ? (s ? p.add.length + p.drop.length : p.send.length) : 0;
   const what = s && p ? [p.add.length ? p.add.length + ' to add' : '', p.drop.length ? p.drop.length + ' to take out' : ''].filter(Boolean).join(', ') : '';
   foot.innerHTML = !n ? '' : '<button class="run-btn" type="button" id="lpFootBtn">' +
     escHtml(s ? 'Update ' + (s.job.title || s.slug) + ' (' + what + ')' : 'Make a client site from the ' + n + ' ticked') + '</button>';
@@ -12369,13 +12372,13 @@ function lpDiffRender() {
   const lidar = sets.length ? (had ? 'It also <b>replaces the LiDAR heights</b> for the 3D view with those loaded now: ' : 'It also <b>adds LiDAR heights</b> for the 3D view: ') + lidarNames + '.'
     : had ? 'No LiDAR is loaded, so the site keeps the LiDAR heights it has.'
     : 'No LiDAR is loaded, so the site has no 3D terrain. Load it on the <a href="#" data-go="lidar">LiDAR</a> tab first to add it.';
-  el.innerHTML = '<div class="lp-diff">' + (!p.take.length && !p.drop.length
+  el.innerHTML = '<div class="lp-diff">' + (!p.send.length && !p.drop.length
       ? (sets.length ? 'Updating from the map takes the areas and the LiDAR. ' : '') + 'Tick layers in the <b>Louped</b> column of the map\'s Layers panel to put them in this site.'
       : p.add.length || p.drop.length ? 'Updating from the map ' + parts.join('; ') + '.'
       : 'Everything ticked is in the site. Updating refreshes it from the map (' + nm(p.refresh) + ').') +
-    (p.off.length ? ' Ticked but switched off, so left as they are: ' + nm(p.off) + '.' : '') +
+    (p.off.length ? ' Ticked but switched off on the map, so they go in switched off (the client can turn them on): ' + nm(p.off) + '.' : '') +
     ' ' + lidar +
-    (p.take.length || p.drop.length || sets.length ? '<button class="run-btn" id="lpUpdBtn" type="button" style="margin-top:6px;">Update the site</button>' : '') + '</div>';
+    (p.send.length || p.drop.length || sets.length ? '<button class="run-btn" id="lpUpdBtn" type="button" style="margin-top:6px;">Update the site</button>' : '') + '</div>';
 }
 // A site's layers taken out, with their files and any sources only they used
 async function lpDropLayers(site, ids) {
@@ -12396,6 +12399,8 @@ const lpUpdateFromPicks = () => lpRun('Updating the site', async () => {
   const p = lpPlan();
   const b = await lpBuildFromMap();
   await lpMergePackage(LP.cur, b.files);
+  lpStartFromMap(LP.cur.job, b);
+  await lpWrite(LP.cur.h, 'job.json', JSON.stringify(LP.cur.job, null, 2) + '\n');
   await lpLoadSites();
   await lpDropLayers(LP.cur, p.drop.map(l => l.id));
   await lpLoadSites();
@@ -12422,9 +12427,9 @@ function lpRender() {
   if (!LP.slugTyped) lp$('lpNewSlug').value = loupedId(lpNameFromMap()); // until you type your own
   lpNewAddr();
   const np = LP.cur ? null : lpPlan();
-  if (np) lp$('lpNewNote').innerHTML = (np.take.length ? 'Takes the ' + np.take.length + ' layer' + (np.take.length === 1 ? '' : 's') + ' ticked in the <b>Louped</b> column of the map\'s Layers panel (' + np.take.map(k => escHtml(np.name(k))).join(', ') + '), the areas'
+  if (np) lp$('lpNewNote').innerHTML = (np.send.length ? 'Takes the ' + np.send.length + ' layer' + (np.send.length === 1 ? '' : 's') + ' ticked in the <b>Louped</b> column of the map\'s Layers panel (' + np.take.map(k => escHtml(np.name(k))).join(', ') + '), the areas'
       : 'Tick the layers you want in the <b>Louped</b> column of the map\'s Layers panel. It takes those, the areas') +
-    ' and any LiDAR heights loaded. Species records come from the Biodiversity tab: its selections are layers, ticked the same way. Licences are applied as in Export for Louped.' + (np.off.length ? ' Ticked but switched off, so not taken: ' + np.off.map(k => escHtml(np.name(k))).join(', ') + '.' : '');
+    ' and any LiDAR heights loaded. Species records come from the Biodiversity tab: its selections are layers, ticked the same way. Licences are applied as in Export for Louped.' + (np.off.length ? ' Ticked but switched off on the map, so they go in switched off (the client can turn them on): ' + np.off.map(k => escHtml(np.name(k))).join(', ') + '.' : '');
   lpFoot();
   const s = LP.cur;
   lp$('lpEdit').hidden = !s;
@@ -12447,7 +12452,7 @@ function lpRender() {
   // On or off when the site opens: every layer in it starts on unless unticked
   // here; the client can still switch it on (job.off: layer ids).
   const off = new Set(s.job.off || []), inSite = (m && m.layers || []).filter(l => !hid.has(l.id));
-  lp$('lpStartOn').innerHTML = inSite.length ? '<div class="field-hint" style="margin:10px 0 2px;"><b>On when the site opens</b> (untick to have a layer in the site but switched off until the client turns it on):</div>' +
+  lp$('lpStartOn').innerHTML = inSite.length ? '<div class="field-hint" style="margin:10px 0 2px;"><b>On when the site opens</b> (set from the map\'s on and off when you update; untick to have a layer in the site but switched off until the client turns it on):</div>' +
     inSite.map(l => '<label class="lp-row"><input type="checkbox" data-starton="' + escHtml(l.id) + '"' + (off.has(l.id) ? '' : ' checked') + '> ' + escHtml(l.name) + (l.group ? ' <span class="lp-g">' + escHtml(l.group) + '</span>' : '') + '</label>').join('') : '';
   LP_FIELDS.forEach(k => { lp$('lpF_' + k).value = s.job[k] || ''; });
   lp$('lpF_aerial').value = s.job.basemap && s.job.basemap.aerialLayer || '';
@@ -12484,9 +12489,28 @@ async function lpSelect(slug) {
   lpRender();
   await lpPreview();
 }
+// The ticked layers, as the map has them: one switched off there is switched
+// on just long enough to be packaged, and starts off in the site (startOff,
+// layer ids for job.off; startOn, those to take out of it).
 async function lpBuildFromMap() {
   if (!areas.length) throw new Error('draw or add the areas on the map first');
-  return loupedBuild(rpt, (t) => lpSay('info', t), new Set(lpPlan().take));
+  const p = lpPlan();
+  try {
+    for (const k of p.off) { mapStack.setOn(k, true, true); await mapStack.drawNow(k); }
+    const b = await loupedBuild(rpt, (t) => lpSay('info', t), new Set(p.send));
+    return Object.assign(b, { startOff: p.off.map(lpIdOf), startOn: p.take.map(lpIdOf) });
+  } finally {
+    p.off.forEach(k => mapStack.setOn(k, false, true));
+    mapStack.render();
+  }
+}
+// The site's job.off from a build: on the map → on when it opens, off → off
+function lpStartFromMap(job, b) {
+  if (!b || !b.startOff) return;
+  const off = new Set(job.off || []);
+  b.startOn.forEach(id => off.delete(id));
+  b.startOff.forEach(id => off.add(id));
+  job.off = [...off];
 }
 const lpBuildNote = (b) => (b.left.length ? ' Left out: ' + b.left.map(x => x.name + ' (' + x.reason + ')').join('; ') + '.' : '') +
   (b.unclear.length ? ' Licence not stated, check before sharing: ' + b.unclear.map(x => x.name).join(', ') + '.' : '');
@@ -12552,6 +12576,7 @@ lp$('lpNewBtn').addEventListener('click', () => lpRun('Making the site', async (
   job.title = LP.slugTyped ? lpTitleOf(raw) : lpNameFromMap();
   job.packages = ['package'];
   job.pick = [...(LP.pick || [])];
+  lpStartFromMap(job, b);
   await lpPutPackage({ slug, h }, b.files);
   await lpWrite(h, 'job.json', JSON.stringify(job, null, 2) + '\n');
   await lpLoadSites();
@@ -12563,7 +12588,7 @@ lp$('lpNewBtn').addEventListener('click', () => lpRun('Making the site', async (
 const lpUpdate = (files, from, b, merge) => lpRun('Updating the site', async () => {
   const s = LP.cur;
   if (!merge && !confirm('Replace all of ' + s.slug + '\'s data with ' + from + '? The wording stays.')) return lpSay('', '');
-  if (!files) { b = await lpBuildFromMap(); files = b.files; }
+  if (!files) { b = await lpBuildFromMap(); files = b.files; lpStartFromMap(s.job, b); await lpWrite(s.h, 'job.json', JSON.stringify(s.job, null, 2) + '\n'); }
   if (merge) await lpMergePackage(s, files); else await lpPutPackage(s, files);
   await lpLoadSites();
   lpRender();

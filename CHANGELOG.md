@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.115.0 — 2026-12-08
+
+- **The map's on and off carry over to the Louped site.** A layer with
+  the loupe tick but switched off on the map used to be skipped when
+  making or updating a site. Now it goes in, switched off: the client sees
+  it in the Layers list and can turn it on. A ticked layer that is on goes
+  in switched on. So set the map up as the client should first see it,
+  then update. **On when the site opens** on the Louped tab still changes
+  any of them afterwards, until the next update from the map.
+
 ## v0.114.0 — 2026-12-08
 
 - **Layers can start off in a Louped site.** The Louped tab lists the
