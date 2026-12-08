@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.117.0 — 2026-12-08
+
+- **A point cloud can go in a Louped site, with a fixed size limit.** With
+  a small area loaded on the Point cloud tab, the Louped tab (a new site,
+  or Update the site) has a tick to put it in, showing the point count and
+  size first. A site takes at most 2 million points and 20 MB; a bigger
+  cloud is thinned evenly to fit (every so many points, nothing chosen),
+  and the tick says how much is kept. Each point keeps its position (to a
+  few millimetres), height above ground (0.3 m steps), class and true
+  colour, in one file, `images/pointcloud-1.bin`, so the Louped host takes
+  it as it is. Updating with a new cloud replaces the old one. The site's
+  hide list can leave it out (`_pointcloud`), and its source (LINZ LiDAR,
+  CC BY 4.0) goes in About.
+- **Louped viewer v0.22.0: a Point cloud button.** It opens the cloud in
+  3D, coloured by height above ground, true colour, class or elevation,
+  with point size, height exaggeration and a dark background, and a key
+  and point count underneath.
+
 ## v0.116.0 — 2026-12-08
 
 - **LiDAR ground change is its own layer.** With two surveys loaded,

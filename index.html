@@ -1026,6 +1026,7 @@ table.stats-table tr:last-child td { border-bottom: none; }
           <button class="run-btn" id="lpNewBtn" type="button" style="margin-top:8px;">Make the site</button>
           <div class="field-hint" id="lpNewAddr" style="margin:4px 0 0;"></div>
           <div class="field-hint" id="lpNewNote" style="margin:6px 0 0;"></div>
+          <div id="lpNewPc"></div>
         </div>
       </div>
       <div id="lpEdit" hidden>
@@ -1724,7 +1725,7 @@ table.stats-table tr:last-child td { border-bottom: none; }
 const WORKER_URL = 'https://inferrd-auth.rutherfordecology.workers.dev';
 const EE_PROJECT = 'inferrd-508920';
 
-const APP_VERSION = 'v0.116.0';
+const APP_VERSION = 'v0.117.0';
 document.getElementById('verTag').textContent = APP_VERSION;
 
 /* ── Cache folder ──────────────────────────────────────────────────────
@@ -11709,6 +11710,43 @@ function loupedClipFeature(f, clip) {
   return f;
 }
 
+// The point cloud in a Louped site: the one shown on the Point cloud tab,
+// never more than LOUPED_PC_MAX_POINTS points or LOUPED_PC_MAX_MB, thinned
+// evenly (every so many points, in the order they were read) to fit. Packed
+// per point: x, y, z as 16 bits over the cloud's box, height above ground in
+// 0.3 m steps, class, and true colour if the survey has it.
+const LOUPED_PC_MAX_POINTS = 2e6, LOUPED_PC_MAX_MB = 20, LOUPED_PC_HAG_STEP = 0.3;
+function loupedPcPlan(d) {
+  const bpp = 8 + (d.rgb ? 3 : 0), max = Math.min(LOUPED_PC_MAX_POINTS, Math.floor(LOUPED_PC_MAX_MB * 1e6 / bpp)), n = Math.min(d.n, max);
+  return { bpp, n, of: d.n, keep: n / d.n, mb: n * bpp / 1e6 };
+}
+function loupedPointCloud(d) {
+  const P = loupedPcPlan(d), S = d.S, N = d.n, n = P.n;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (let k = 0; k < N; k++) {
+    const x = S.x[k], y = S.y[k], z = S.z[k];
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  const sx = (x1 - x0) || 1, sy = (y1 - y0) || 1, sz = (z1 - z0) || 1;
+  const buf = new ArrayBuffer(n * P.bpp);
+  const X = new Uint16Array(buf, 0, n), Y = new Uint16Array(buf, 2 * n, n), Z = new Uint16Array(buf, 4 * n, n);
+  const Hg = new Uint8Array(buf, 6 * n, n), C = new Uint8Array(buf, 7 * n, n), RGB = d.rgb ? new Uint8Array(buf, 8 * n, 3 * n) : null;
+  const classes = {};
+  for (let k = 0, j = 0; k < N && j < n; k++) {
+    if (n < N && Math.floor((k + 1) * n / N) === Math.floor(k * n / N)) continue; // an even share
+    X[j] = Math.round((S.x[k] - x0) / sx * 65535); Y[j] = Math.round((S.y[k] - y0) / sy * 65535); Z[j] = Math.round((S.z[k] - z0) / sz * 65535);
+    Hg[j] = Math.max(0, Math.min(255, Math.round(d.hag[k] / LOUPED_PC_HAG_STEP)));
+    const c = S.cls[k]; C[j] = c;
+    if (!classes[c]) classes[c] = PC_CLASS[c] || ['Class ' + c, '#b07cc6'];
+    if (RGB) for (let m = 0; m < 3; m++) RGB[j * 3 + m] = S.rgb[k * 3 + m] >> d.rgbShift;
+    j++;
+  }
+  const meta = { file: 'images/pointcloud-1.bin', n, of: N, keep: +P.keep.toFixed(4), bytes: n * P.bpp, name: d.areaName, survey: d.survey.title, crs: 'EPSG:2193',
+    x0: d.cx + x0, x1: d.cx + x1, y0: d.cy + y0, y1: d.cy + y1, z0, z1, hagStep: LOUPED_PC_HAG_STEP, rgb: !!d.rgb, classes, source: 'lidar_pc',
+    layout: 'x,y,z u16; hag u8; class u8' + (d.rgb ? '; rgb 3×u8' : '') + ', each a block of n' };
+  return { meta, blob: new Blob([buf], { type: 'application/octet-stream' }) };
+}
+
 // One height set per area: the survey shown on the LiDAR tab, else the last loaded.
 function loupedTerrainSets() {
   const by = new Map();
@@ -11722,7 +11760,7 @@ function loupedTerrainSets() {
 // manifest, left, unclear, slug }. Used by Export for Louped, Send to Louped
 // and the Louped tab. say(text) reports progress.
 // keys: only these map layers (a Set of Layers panel keys); else every one that's on
-async function loupedBuild(doc, say, keys) {
+async function loupedBuild(doc, say, keys, opts) {
   const files = {}, put = (path, data) => { files[path] = data; }, now = new Date();
   const slug = loupedId((doc && doc.title) || 'report');
   const list = areas.filter(a => a.geojson && a.geojson.geometry && /Polygon$/.test(a.geojson.geometry.type));
@@ -11858,8 +11896,18 @@ async function loupedBuild(doc, say, keys) {
     layers, records, sources, leftOut: left, licenceUnclear: unclear
   };
   if (terrain.length) manifest.terrain = terrain;
+  // The point cloud, when asked for (the Louped tab's tick)
+  let pointcloud = null;
+  if (opts && opts.pc && typeof pcData !== 'undefined' && pcData) {
+    say('Packing the point cloud…');
+    const pc = loupedPointCloud(pcData);
+    put(pc.meta.file, pc.blob);
+    pointcloud = manifest.pointcloud = pc.meta;
+    addSource({ key: 'lidar_pc', name: 'LiDAR point cloud (' + pc.meta.survey + ')', attribution: 'LINZ LiDAR, Toitū Te Whenua; served by OpenTopography', licence: 'CC BY 4.0', licenceUrl: 'https://creativecommons.org/licenses/by/4.0/', share: 'yes',
+      note: pc.meta.n.toLocaleString() + ' points' + (pc.meta.n < pc.meta.of ? ', an even ' + Math.round(100 * pc.meta.keep) + '% of the ' + pc.meta.of.toLocaleString() + ' loaded' : '') + '.' });
+  }
   put('louped.json', JSON.stringify(manifest, null, 2));
-  return { files, manifest, left, unclear, slug, layers, records, terrain };
+  return { files, manifest, left, unclear, slug, layers, records, terrain, pointcloud };
 }
 const loupedBase64 = async (d) => {
   const u = new Uint8Array(d instanceof Blob ? await d.arrayBuffer() : new TextEncoder().encode(d));
@@ -12240,6 +12288,11 @@ async function lpMergePackage(site, files) {
     for (const t of add.terrain) for (const f of [t.dem, t.dsm]) if (f && files[f]) await lpWrite(pk, f, files[f]);
     m.terrain = add.terrain;
   }
+  if (add.pointcloud && files[add.pointcloud.file]) {
+    if (m.pointcloud) await lpRemove(pk, m.pointcloud.file);
+    await lpWrite(pk, add.pointcloud.file, files[add.pointcloud.file]);
+    m.pointcloud = add.pointcloud;
+  }
   const join = (a, b, k) => (a || []).filter(x => !(b || []).some(y => y[k] === x[k])).concat(b || []);
   m.sources = join(m.sources, add.sources, 'key');
   m.leftOut = join(m.leftOut, add.leftOut, 'name');
@@ -12268,8 +12321,12 @@ function lpClientManifest(m, hidden) {
   let terrain = m.terrain || [];
   if (hidden.has('_terrain')) { terrain.forEach(t => { drop.add(t.dem); if (t.dsm) drop.add(t.dsm); gone.add(t.source); }); terrain = []; }
   else terrain.forEach(t => kept.add(t.source));
+  let pointcloud = m.pointcloud || null;
+  if (pointcloud && hidden.has('_pointcloud')) { drop.add(pointcloud.file); gone.add(pointcloud.source); pointcloud = null; }
+  else if (pointcloud) kept.add(pointcloud.source);
   const out = Object.assign({}, m, { layers, records, sources: (m.sources || []).filter(s => !(gone.has(s.key) && !kept.has(s.key))) });
   if (terrain.length) out.terrain = terrain; else delete out.terrain;
+  if (pointcloud) out.pointcloud = pointcloud; else delete out.pointcloud;
   delete out.leftOut; delete out.licenceUnclear;
   return { manifest: out, drop };
 }
@@ -12362,6 +12419,26 @@ function lpPlan() {
   const seen = new Set(), drop = s ? ((s.m && s.m.layers) || []).concat((s.m && s.m.records) || []).filter(l => l.id && unticked.has(l.id) && !seen.has(l.id) && seen.add(l.id)) : [];
   return { take, off, send, add, refresh, drop, name: (k) => mapStack.describe(k).name };
 }
+// The point cloud tick: the one shown on the Point cloud tab, its size in
+// the site, and the limit. LP.pc is the tick (this visit only).
+function lpPcOpt(site) {
+  const d = typeof pcData !== 'undefined' ? pcData : null, had = site && site.m && site.m.pointcloud;
+  const lim = 'A site takes at most ' + (LOUPED_PC_MAX_POINTS / 1e6) + ' million points and ' + LOUPED_PC_MAX_MB + ' MB; a bigger cloud is thinned evenly to fit.';
+  if (!d) return '<div class="field-hint" style="margin-top:6px;">' + (had ? 'No point cloud is loaded, so the site keeps the one it has (' + had.n.toLocaleString() + ' points). ' : '') +
+    'To put a point cloud in, load a small area on the <a href="#" data-go="cloud">Point cloud</a> tab. ' + lim + '</div>';
+  const P = loupedPcPlan(d);
+  return '<label class="lp-row" style="margin-top:6px;align-items:flex-start;"><input type="checkbox" class="lp-pc-chk"' + (LP.pc ? ' checked' : '') + '> <span>' + (had ? 'Replace the point cloud with ' : 'Put in the point cloud: ') +
+    escHtml(d.areaName) + ', ' + escHtml(d.survey.title) + ': ' + P.n.toLocaleString() + ' points' +
+    (P.n < P.of ? ' (thinned evenly from ' + P.of.toLocaleString() + ', ' + Math.round(100 * P.keep) + '% kept)' : '') + ', ' + P.mb.toFixed(1) + ' MB.</span></label>' +
+    '<div class="field-hint" style="margin:2px 0 0;">' + lim + '</div>';
+}
+document.addEventListener('change', (ev) => {
+  const c = ev.target.closest && ev.target.closest('.lp-pc-chk');
+  if (!c) return;
+  LP.pc = c.checked;
+  lpRender();
+});
+
 // The Layers panel's own button
 function lpFoot() {
   const host = document.querySelector('.lpanel-foot');
@@ -12406,8 +12483,8 @@ function lpDiffRender() {
       : p.add.length || p.drop.length ? 'Updating from the map ' + parts.join('; ') + '.'
       : 'Everything ticked is in the site. Updating refreshes it from the map (' + nm(p.refresh) + ').') +
     (p.off.length ? ' Ticked but switched off on the map, so they go in switched off (the client can turn them on): ' + nm(p.off) + '.' : '') +
-    ' ' + lidar +
-    (p.send.length || p.drop.length || sets.length ? '<button class="run-btn" id="lpUpdBtn" type="button" style="margin-top:6px;">Update the site</button>' : '') + '</div>';
+    ' ' + lidar + lpPcOpt(s) +
+    (p.send.length || p.drop.length || sets.length || LP.pc ? '<button class="run-btn" id="lpUpdBtn" type="button" style="margin-top:6px;">Update the site</button>' : '') + '</div>';
 }
 // A site's layers taken out, with their files and any sources only they used
 async function lpDropLayers(site, ids) {
@@ -12418,7 +12495,7 @@ async function lpDropLayers(site, ids) {
   m.layers = (m.layers || []).filter(l => !gone.has(l.id));
   for (const r of (m.records || []).filter(r => r.id && gone.has(r.id))) await lpRemove(pk, r.file);
   m.records = (m.records || []).filter(r => !(r.id && gone.has(r.id)));
-  const used = new Set(['inferrd'].concat(m.layers.map(l => l.source), (m.records || []).map(r => r.source), (m.terrain || []).map(t => t.source)));
+  const used = new Set(['inferrd'].concat(m.layers.map(l => l.source), (m.records || []).map(r => r.source), (m.terrain || []).map(t => t.source), m.pointcloud ? [m.pointcloud.source] : []));
   m.sources = (m.sources || []).filter(x => used.has(x.key));
   m.licenceUnclear = (m.licenceUnclear || []).filter(x => !names.has(x.name));
   m.leftOut = (m.leftOut || []).filter(x => !names.has(x.name));
@@ -12435,7 +12512,7 @@ const lpUpdateFromPicks = () => lpRun('Updating the site', async () => {
   await lpLoadSites();
   lpRender();
   await lpPreview();
-  const did = [p.add.length ? 'added ' + p.add.map(p.name).join(', ') : '', p.drop.length ? 'took out ' + p.drop.map(l => l.name).join(', ') : '', b.terrain && b.terrain.length ? 'put in the LiDAR heights for 3D' : ''].filter(Boolean).join('; ');
+  const did = [p.add.length ? 'added ' + p.add.map(p.name).join(', ') : '', p.drop.length ? 'took out ' + p.drop.map(l => l.name).join(', ') : '', b.terrain && b.terrain.length ? 'put in the LiDAR heights for 3D' : '', b.pointcloud ? 'put in the point cloud (' + b.pointcloud.n.toLocaleString() + ' points)' : ''].filter(Boolean).join('; ');
   lpSay(b.left.length || b.unclear.length ? 'warning' : 'success', 'Updated the site' + (did ? ': ' + did : '') + '.' + lpBuildNote(b));
 });
 function lpRender() {
@@ -12456,6 +12533,7 @@ function lpRender() {
   if (!LP.slugTyped) lp$('lpNewSlug').value = loupedId(lpNameFromMap()); // until you type your own
   lpNewAddr();
   const np = LP.cur ? null : lpPlan();
+  lp$('lpNewPc').innerHTML = np ? lpPcOpt(null) : '';
   if (np) lp$('lpNewNote').innerHTML = (np.send.length ? 'Takes the ' + np.send.length + ' layer' + (np.send.length === 1 ? '' : 's') + ' ticked in the <b>Louped</b> column of the map\'s Layers panel (' + np.take.map(k => escHtml(np.name(k))).join(', ') + '), the areas'
       : 'Tick the layers you want in the <b>Louped</b> column of the map\'s Layers panel. It takes those, the areas') +
     ' and any LiDAR heights loaded. Species records come from the Biodiversity tab: its selections are layers, ticked the same way. Licences are applied as in Export for Louped.' + (np.off.length ? ' Ticked but switched off on the map, so they go in switched off (the client can turn them on): ' + np.off.map(k => escHtml(np.name(k))).join(', ') + '.' : '');
@@ -12476,6 +12554,7 @@ function lpRender() {
   const fromMap = new Set(mapStack.listed().map(lpIdOf));
   const hid = new Set(s.job.hidden || []), rows = (m && m.layers || []).filter(l => !fromMap.has(l.id)).map(l => [l.id, l.name, l.group]);
   if (m && (m.terrain || []).length) rows.push(['_terrain', '3D view (LiDAR heights)', 'LiDAR']);
+  if (m && m.pointcloud) rows.push(['_pointcloud', 'Point cloud (' + m.pointcloud.n.toLocaleString() + ' points, ' + (m.pointcloud.bytes / 1e6).toFixed(1) + ' MB)', 'LiDAR']);
   if (m && (m.records || []).some(r => !r.id)) rows.push(['_records', 'Species records (from before the Biodiversity tab)', 'Species']);
   lp$('lpShow').innerHTML = rows.length ? '<div class="field-hint" style="margin:8px 0 2px;">Also in the site (not on the map now):</div>' + rows.map(([id, name, g]) => '<label class="lp-row"><input type="checkbox" data-layer="' + escHtml(id) + '"' + (hid.has(id) ? '' : ' checked') + '> ' + escHtml(name) + (g ? ' <span class="lp-g">' + escHtml(g) + '</span>' : '') + '</label>').join('') : '';
   // On or off when the site opens: every layer in it starts on unless unticked
@@ -12526,7 +12605,7 @@ async function lpBuildFromMap() {
   const p = lpPlan();
   try {
     for (const k of p.off) { mapStack.setOn(k, true, true); await mapStack.drawNow(k); }
-    const b = await loupedBuild(rpt, (t) => lpSay('info', t), new Set(p.send));
+    const b = await loupedBuild(rpt, (t) => lpSay('info', t), new Set(p.send), { pc: !!(LP.pc && typeof pcData !== 'undefined' && pcData) });
     return Object.assign(b, { startOff: p.off.map(lpIdOf), startOn: p.take.map(lpIdOf) });
   } finally {
     p.off.forEach(k => mapStack.setOn(k, false, true));
@@ -12593,6 +12672,7 @@ function lpNewAddr() {
 }
 lp$('lpNewSlug').addEventListener('input', () => { LP.slugTyped = !!lp$('lpNewSlug').value.trim(); lpNewAddr(); });
 lp$('lpSites').addEventListener('click', (ev) => { const b = ev.target.closest('[data-slug]'); if (b) lpSelect(b.dataset.slug); });
+lp$('lpNewPc').addEventListener('click', (ev) => { const go = ev.target.closest('[data-go]'); if (go) { ev.preventDefault(); setAppTab(go.dataset.go); } });
 lp$('lpMapDiff').addEventListener('click', (ev) => { const go = ev.target.closest('[data-go]'); if (go) { ev.preventDefault(); setAppTab(go.dataset.go); return; } if (ev.target.closest('#lpUpdBtn')) lpUpdateFromPicks(); });
 lp$('lpReplaceBtn').addEventListener('click', () => lpUpdate(null, 'the map', null, false));
 lp$('lpNewBtn').addEventListener('click', () => lpRun('Making the site', async () => {
@@ -12612,7 +12692,7 @@ lp$('lpNewBtn').addEventListener('click', () => lpRun('Making the site', async (
   LP.slugTyped = false;
   lpStore('inferrd.loupedPick', '');
   await lpSelect(slug);
-  lpSay(b.left.length || b.unclear.length ? 'warning' : 'success', 'Made ' + slug + ' from the map: ' + b.layers.length + ' layer' + (b.layers.length === 1 ? '' : 's') + ', ' + b.records.reduce((t, r) => t + r.rows, 0).toLocaleString() + ' records' + (b.terrain.length ? ', LiDAR heights' : '') + '.' + lpBuildNote(b));
+  lpSay(b.left.length || b.unclear.length ? 'warning' : 'success', 'Made ' + slug + ' from the map: ' + b.layers.length + ' layer' + (b.layers.length === 1 ? '' : 's') + ', ' + b.records.reduce((t, r) => t + r.rows, 0).toLocaleString() + ' records' + (b.terrain.length ? ', LiDAR heights' : '') + (b.pointcloud ? ', a point cloud of ' + b.pointcloud.n.toLocaleString() + ' points' : '') + '.' + lpBuildNote(b));
 }));
 const lpUpdate = (files, from, b, merge) => lpRun('Updating the site', async () => {
   const s = LP.cur;

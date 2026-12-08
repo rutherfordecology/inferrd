@@ -142,6 +142,9 @@ input[type=search] { width: 100%; font: 12.5px var(--f-body); color: var(--ink);
 .v3d-layers label { display: flex; gap: 6px; align-items: center; padding: 2px 0; cursor: pointer; }
 .v3d-layers label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .v3d-bar .btn[aria-pressed="true"] { background: var(--ink); color: var(--panel); }
+.pcv-key { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: center; margin-bottom: 3px; }
+.pcv-key i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+.pcv-key .ramp { display: inline-block; width: 140px; height: 9px; border-radius: 2px; vertical-align: -1px; margin: 0 5px; }
 .v3d-foot { padding: 6px max(16px, env(safe-area-inset-left, 0px)); border-top: 1px solid var(--line); font-size: 11.5px; color: var(--ink2); line-height: 1.45; }
 @media (max-width: 760px) {
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 50vh minmax(0, 1fr); }
@@ -154,7 +157,7 @@ input[type=search] { width: 100%; font: 12.5px var(--f-body); color: var(--ink);
 
 <header class="brandbar">
   <div class="who"><a class="wordmark" href="https://www.rutherfordecology.co.nz/" target="_blank" rel="noopener"><strong>Rutherford</strong> <em>ecology</em></a><span class="what" id="what"></span></div>
-  <nav><button type="button" id="v3dBtn" hidden title="The LiDAR heights in 3D, with the map as it is now draped over them">3D</button><button type="button" id="aboutBtn" aria-pressed="false">About</button></nav>
+  <nav><button type="button" id="v3dBtn" hidden title="The LiDAR heights in 3D, with the map as it is now draped over them">3D</button><button type="button" id="pcBtn" hidden title="The LiDAR point cloud of a small area: every return, ground to treetops">Point cloud</button><button type="button" id="aboutBtn" aria-pressed="false">About</button></nav>
 </header>
 
 <div class="app">
@@ -208,10 +211,22 @@ input[type=search] { width: 100%; font: 12.5px var(--f-body); color: var(--ink);
   <div class="v3d-view" id="v3dView"><div class="v3d-msg" id="v3dMsg" hidden></div><div class="v3d-info" id="v3dInfo" hidden></div><div class="v3d-layers" id="v3dLayers" hidden></div></div>
   <div class="v3d-foot" id="v3dFoot"></div>
 </div>
+<div class="v3d" id="pcv" hidden role="dialog" aria-label="Point cloud">
+  <div class="v3d-bar">
+    <b id="pcvTitle">Point cloud</b>
+    <span class="seg" role="group" aria-label="Colour by"><button type="button" data-pccol="hag" title="Height above the ground">Height</button><button type="button" data-pccol="rgb" title="The colour photographed with the survey">True colour</button><button type="button" data-pccol="cls" title="What the survey classed each point as">Class</button><button type="button" data-pccol="z" title="Height above sea level">Elevation</button></span>
+    <label>Height × <input type="range" id="pcvExag" min="1" max="5" step="0.5" value="1"><span id="pcvExagVal">1×</span></label>
+    <label>Points <input type="range" id="pcvSize" min="1" max="6" step="0.5" value="2"><span id="pcvSizeVal">2</span></label>
+    <label><input type="checkbox" id="pcvDark"> Dark</label>
+    <button class="btn" type="button" id="pcvClose">Close</button>
+  </div>
+  <div class="v3d-view" id="pcvView"><div class="v3d-msg" id="pcvMsg" hidden></div></div>
+  <div class="v3d-foot"><div id="pcvKey" class="pcv-key"></div><div id="pcvFoot"></div></div>
+</div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js"></script>
 <script>
-const VIEWER_VERSION = 'v0.21.0';
+const VIEWER_VERSION = 'v0.22.0';
 const LOOKLIKE = 'https://occurd.rutherfordecology.co.nz/looklike/';
 const CAMERA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg>';
 const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -252,7 +267,8 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
       m.layers = (m.layers || []).filter(l => !hide.has(l.id) || !goneSrc.add(l.source));
       if (hide.has('_records')) { (m.records || []).forEach(r => goneSrc.add(r.source)); m.records = []; }
       if (hide.has('_terrain')) { (m.terrain || []).forEach(t => goneSrc.add(t.source)); m.terrain = []; }
-      const keptSrc = new Set([...m.layers.map(l => l.source), ...(m.records || []).map(r => r.source), ...(m.terrain || []).map(t => t.source)]);
+      if (hide.has('_pointcloud') && m.pointcloud) { goneSrc.add(m.pointcloud.source); m.pointcloud = null; }
+      const keptSrc = new Set([...m.layers.map(l => l.source), ...(m.records || []).map(r => r.source), ...(m.terrain || []).map(t => t.source), ...(m.pointcloud ? [m.pointcloud.source] : [])]);
       m.sources = (m.sources || []).filter(s => !goneSrc.has(s.key) || keptSrc.has(s.key));
       m.areaFc = m.areas ? await getJSON(d + '/' + m.areas.file) : null;
       // Image layers (pictures with bounds) have no GeoJSON to read
@@ -578,6 +594,158 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
   // bent from the web map onto NZTM, outlines and dots from their coordinates.
   const TER = packs.flatMap(p => (p.terrain || []).map(t => Object.assign({ dir: p.dir }, t)));
   if (TER.length) setup3d(TER);
+  const PCS = packs.filter(p => p.pointcloud && p.pointcloud.file).map(p => Object.assign({ dir: p.dir }, p.pointcloud));
+  if (PCS.length) setupPc(PCS);
+
+  // ── Point cloud: the LiDAR returns of a small area, as inferrd. packed
+  // them (thinned evenly to at most 2 million points). Per point: x, y, z as
+  // 16 bits over the cloud's box, height above ground in hagStep metres,
+  // class, and true colour if the survey had it; each a block of n.
+  function setupPc(PCS) {
+    const $p = (id) => document.getElementById(id);
+    const el = $p('pcv'), view = $p('pcvView'), msg = $p('pcvMsg');
+    const o = { col: 'hag', exag: 1, size: 2, dark: false };
+    try { o.dark = localStorage.getItem('louped.pcvDark') === '1'; o.size = Number(localStorage.getItem('louped.pcvSize')) || 2; } catch (e) {}
+    const hasRgb = PCS.every(c => c.rgb);
+    const say = (t) => { msg.hidden = !t; msg.textContent = t || ''; };
+    const script = (u) => new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = u; sc.onload = res; sc.onerror = () => rej(new Error('couldn\'t load ' + u.split('/').pop())); document.head.appendChild(sc); });
+    let libs = null;
+    const loadLibs = () => libs || (libs = (window.THREE ? Promise.resolve() : script('https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js'))
+      .then(() => THREE.OrbitControls ? null : script('https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js'))
+      .catch(e => { libs = null; throw e; }));
+    // Height ramps: low pale yellow through green and blue to high purple
+    const RAMP = ['#fde725', '#7ad151', '#22a884', '#2a788e', '#414487', '#440154'].map(h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16) / 255));
+    const ramp = (t, out, k) => {
+      t = Math.max(0, Math.min(1, t)) * (RAMP.length - 1);
+      const i = Math.min(RAMP.length - 2, Math.floor(t)), f = t - i, a = RAMP[i], b = RAMP[i + 1];
+      for (let m = 0; m < 3; m++) out[k + m] = a[m] + (b[m] - a[m]) * f;
+    };
+    const GROUND = [0.62, 0.52, 0.40]; // under 0.5 m above ground, brown
+    const rgbOf = (h) => [1, 3, 5].map(i => parseInt(String(h).substr(i, 2), 16) / 255);
+    let pv = null, clouds = null, run = 0;
+    async function load() {
+      if (clouds) return clouds;
+      const out = [];
+      for (const c of PCS) {
+        say('Reading the point cloud' + (PCS.length > 1 ? ' for ' + c.name : '') + ' (' + (c.bytes / 1e6).toFixed(1) + ' MB)…');
+        const r = await fetch(src(c.dir + '/' + c.file));
+        if (!r.ok) throw new Error(c.file + ': HTTP ' + r.status);
+        const buf = await r.arrayBuffer(), n = c.n;
+        if (buf.byteLength < n * (8 + (c.rgb ? 3 : 0))) throw new Error(c.file + ' is shorter than its ' + n.toLocaleString() + ' points');
+        out.push({ c, n, X: new Uint16Array(buf, 0, n), Y: new Uint16Array(buf, 2 * n, n), Z: new Uint16Array(buf, 4 * n, n), H: new Uint8Array(buf, 6 * n, n), C: new Uint8Array(buf, 7 * n, n), RGB: c.rgb ? new Uint8Array(buf, 8 * n, 3 * n) : null });
+      }
+      return (clouds = out);
+    }
+    // Colour by height above ground: brown ground, then the ramp to the 99th percentile
+    let hTop = 30, zLo = 0, zHi = 1;
+    function colour(d, col) {
+      const out = new Float32Array(d.n * 3), c = d.c;
+      for (let k = 0; k < d.n; k++) {
+        const j = k * 3;
+        if (col === 'rgb' && d.RGB) { out[j] = d.RGB[j] / 255; out[j + 1] = d.RGB[j + 1] / 255; out[j + 2] = d.RGB[j + 2] / 255; }
+        else if (col === 'cls') { const v = (c.classes[d.C[k]] || [0, '#b07cc6'])[1]; const q = rgbOf(v); out[j] = q[0]; out[j + 1] = q[1]; out[j + 2] = q[2]; }
+        else if (col === 'z') ramp(((c.z0 + d.Z[k] / 65535 * (c.z1 - c.z0)) - zLo) / ((zHi - zLo) || 1), out, j);
+        else { const h = d.H[k] * c.hagStep; if (h < 0.5) { out[j] = GROUND[0]; out[j + 1] = GROUND[1]; out[j + 2] = GROUND[2]; } else ramp((h - 0.5) / Math.max(1, hTop - 0.5), out, j); }
+      }
+      return out;
+    }
+    function key() {
+      const grad = (a, b) => '<span>' + a + '</span><span class="ramp" style="background:linear-gradient(90deg,' + ['#fde725', '#7ad151', '#22a884', '#2a788e', '#414487', '#440154'].join(',') + ')"></span><span>' + b + '</span>';
+      if (o.col === 'hag') return '<span><i style="background:#9e8566"></i>ground (under 0.5 m)</span><span>Above ground:</span>' + grad('0.5 m', Math.round(hTop) + ' m and up');
+      if (o.col === 'z') return '<span>Elevation:</span>' + grad(Math.round(zLo) + ' m', Math.round(zHi) + ' m above sea level');
+      if (o.col === 'rgb') return '<span>The colour photographed with the survey.</span>';
+      const seen = {};
+      PCS.forEach(c => Object.entries(c.classes || {}).forEach(([k, v]) => { seen[k] = v; }));
+      return Object.entries(seen).sort((a, b) => a[0] - b[0]).map(([k, v]) => '<span><i style="background:' + esc(v[1]) + '"></i>' + esc(v[0]) + '</span>').join('');
+    }
+    function paint() {
+      if (!pv || !pv.pts.length) return;
+      pv.pts.forEach((m, i) => { m.geometry.setAttribute('color', new THREE.BufferAttribute(colour(clouds[i], o.col), 3)); });
+      $p('pcvKey').innerHTML = key();
+    }
+    async function build() {
+      const my = ++run;
+      try {
+        const D = await load();
+        if (my !== run || el.hidden) return;
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        zLo = Infinity; zHi = -Infinity;
+        D.forEach(d => { x0 = Math.min(x0, d.c.x0); x1 = Math.max(x1, d.c.x1); y0 = Math.min(y0, d.c.y0); y1 = Math.max(y1, d.c.y1); zLo = Math.min(zLo, d.c.z0); zHi = Math.max(zHi, d.c.z1); });
+        // The height ramp tops out at the 99th percentile above ground, so one tall return doesn't wash it out
+        const hist = new Uint32Array(256); let tot = 0;
+        D.forEach(d => { for (let k = 0; k < d.n; k++) hist[d.H[k]]++; tot += d.n; });
+        let acc = 0, top = 255; for (let b = 0; b < 256; b++) { acc += hist[b]; if (acc >= 0.99 * tot) { top = b; break; } }
+        hTop = Math.max(5, top * D[0].c.hagStep);
+        const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, span = Math.max(x1 - x0, y1 - y0, 1);
+        pv.group.children.slice().forEach(m => { pv.group.remove(m); m.geometry.dispose(); m.material.dispose(); });
+        pv.pts = D.map(d => {
+          const c = d.c, P = new Float32Array(d.n * 3), sx = (c.x1 - c.x0) / 65535, sy = (c.y1 - c.y0) / 65535, sz = (c.z1 - c.z0) / 65535;
+          for (let k = 0; k < d.n; k++) { P[k * 3] = c.x0 + d.X[k] * sx - cx; P[k * 3 + 1] = c.z0 + d.Z[k] * sz - zLo; P[k * 3 + 2] = -(c.y0 + d.Y[k] * sy - cy); }
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+          const m = new THREE.Points(geo, new THREE.PointsMaterial({ size: o.size, sizeAttenuation: false, vertexColors: true }));
+          pv.group.add(m);
+          return m;
+        });
+        pv.group.scale.y = o.exag;
+        paint();
+        if (!pv.span) {
+          pv.span = span;
+          pv.camera.near = span / 1000; pv.camera.far = span * 20; pv.camera.updateProjectionMatrix();
+          pv.camera.position.set(0, span * 0.55 + (zHi - zLo) / 2, span * 0.8);
+          pv.controls.target.set(0, (zHi - zLo) / 3, 0); pv.controls.update();
+        }
+        say('');
+        const tot2 = D.reduce((t, d) => t + d.n, 0), of = D.reduce((t, d) => t + (d.c.of || d.n), 0);
+        $p('pcvTitle').textContent = 'Point cloud: ' + [...new Set(PCS.map(c => c.name).filter(Boolean))].join(', ');
+        $p('pcvFoot').innerHTML = 'Drag to turn, right-drag (or two fingers) to move, scroll or pinch to zoom. ' +
+          tot2.toLocaleString() + ' points' + (of > tot2 ? ', an even ' + Math.round(100 * tot2 / of) + '% of the ' + of.toLocaleString() + ' in the survey here (a site takes at most 2 million)' : '') + '. ' +
+          'LiDAR: ' + [...new Set(PCS.map(c => c.survey))].map(esc).join('; ') + ' (Toitū Te Whenua LINZ, CC BY 4.0, via OpenTopography).';
+      } catch (e) {
+        if (my === run) say('Couldn\'t draw the point cloud: ' + (e && e.message || e));
+      }
+    }
+    function sync() {
+      el.querySelectorAll('[data-pccol]').forEach(b => { b.setAttribute('aria-pressed', String(b.dataset.pccol === o.col)); b.disabled = b.dataset.pccol === 'rgb' && !hasRgb; });
+      $p('pcvDark').checked = o.dark; $p('pcvExag').value = o.exag; $p('pcvExagVal').textContent = o.exag + '×';
+      $p('pcvSize').value = o.size; $p('pcvSizeVal').textContent = o.size;
+    }
+    async function open() {
+      el.hidden = false; sync();
+      say('Loading the 3D viewer…');
+      try { await loadLibs(); } catch (e) { say('Couldn\'t load the 3D viewer: ' + e.message); return; }
+      if (el.hidden) return;
+      if (!pv) {
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+        renderer.setClearColor(o.dark ? 0x000000 : 0xdfe6ea);
+        const scene = new THREE.Scene(), group = new THREE.Group(); scene.add(group);
+        const camera = new THREE.PerspectiveCamera(40, 1, 1, 1e5);
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        pv = { renderer, scene, group, camera, controls, pts: [], span: 0, raf: 0 };
+        renderer.domElement.addEventListener('webglcontextlost', ev => { ev.preventDefault(); cancelAnimationFrame(pv.raf); run++; say('The point cloud ran out of graphics memory. Close it and open it again.'); });
+        new ResizeObserver(() => { const w = view.clientWidth, h = view.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }).observe(view);
+        view.insertBefore(renderer.domElement, msg);
+      }
+      cancelAnimationFrame(pv.raf);
+      const tick = () => { pv.raf = requestAnimationFrame(tick); pv.controls.update(); pv.renderer.render(pv.scene, pv.camera); };
+      tick();
+      pv.span = 0;
+      say('Building the point cloud…');
+      await build();
+    }
+    function close() { el.hidden = true; run++; if (pv) cancelAnimationFrame(pv.raf); $p('pcBtn').focus(); }
+    const btn = $p('pcBtn');
+    btn.hidden = false;
+    btn.addEventListener('click', open);
+    $p('pcvClose').addEventListener('click', close);
+    document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !el.hidden) close(); });
+    el.querySelectorAll('[data-pccol]').forEach(b => b.addEventListener('click', () => { if (b.disabled || o.col === b.dataset.pccol) return; o.col = b.dataset.pccol; sync(); paint(); }));
+    $p('pcvExag').addEventListener('input', ev => { o.exag = Number(ev.target.value); $p('pcvExagVal').textContent = o.exag + '×'; if (pv) pv.group.scale.y = o.exag; });
+    $p('pcvSize').addEventListener('input', ev => { o.size = Number(ev.target.value); $p('pcvSizeVal').textContent = o.size; try { localStorage.setItem('louped.pcvSize', String(o.size)); } catch (e) {} if (pv) pv.pts.forEach(m => { m.material.size = o.size; }); });
+    $p('pcvDark').addEventListener('change', ev => { o.dark = ev.target.checked; try { localStorage.setItem('louped.pcvDark', o.dark ? '1' : '0'); } catch (e) {} if (pv) pv.renderer.setClearColor(o.dark ? 0x000000 : 0xdfe6ea); });
+  }
   function setup3d(TER) {
     const $3 = (id) => document.getElementById(id);
     const el = $3('v3d'), view = $3('v3dView'), msg = $3('v3dMsg');
