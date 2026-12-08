@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.112.0 — 2026-12-08
+
+- **Points of interest go into Louped sites.** The points you put on the
+  map (such as the tallest tree) are now a layer, "Points of interest", in
+  the Layers panel: a small dot under each flag, named. Give it the loupe
+  tick and the points go across to the client site with their names; it
+  updates as you add, move, rename or remove points.
+- **Infrared layers say what they show.** "Change between two dates"
+  now names its index and dates (for example "NDVI, 3 March 2019 to
+  5 March 2025 (images within 30 days of each)"), the index preview its
+  index, year and months, and the condition trend its years and area,
+  in the Layers panel and in Louped sites, which use the same names.
+
 ## v0.111.0 — 2026-12-08
 
 - **Private layers go into Louped sites when ticked.** A private layer

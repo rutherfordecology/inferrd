@@ -1727,7 +1727,7 @@ table.stats-table tr:last-child td { border-bottom: none; }
 const WORKER_URL = 'https://inferrd-auth.rutherfordecology.workers.dev';
 const EE_PROJECT = 'inferrd-508920';
 
-const APP_VERSION = 'v0.111.0';
+const APP_VERSION = 'v0.112.0';
 document.getElementById('verTag').textContent = APP_VERSION;
 
 /* ── Cache folder ──────────────────────────────────────────────────────
@@ -2595,10 +2595,13 @@ function eeTileLayer(img, vis, pane, attribution) {
     if (err) reject(new Error(err)); else resolve(L.tileLayer(mapId.urlFormat, { pane, maxZoom: 22, attribution: attribution || '' }));
   }));
 }
+// What each infrared layer on the map shows (index, dates), set when it's
+// drawn, so its name says so in the Layers panel and in a Louped site.
+const irShown = { ir_index: '', ir_change: '', ir_trend: '' };
 mapStack.add({ key: 'ir_index', tab: 'Infrared', rank: 40, op: 0.85, swatch: 'linear-gradient(90deg, #a50026, #fee08b, #006837)',
-  name: () => 'Index preview' + (typeof selectedIndices !== 'undefined' && selectedIndices[0] ? ': ' + selectedIndices[0] + ' ' + document.getElementById('layerYearSel').value : '') });
-mapStack.add({ key: 'ir_change', tab: 'Infrared', rank: 20, op: 0.9, swatch: 'linear-gradient(90deg, #d7191c, #fdae61, #1a9641)', name: 'Change between two dates' });
-mapStack.add({ key: 'ir_trend', tab: 'Infrared', rank: 30, op: 0.6, swatch: 'linear-gradient(90deg, #1a9850, #ffffbf, #d73027)', name: 'Condition trend' });
+  name: () => 'Index preview' + (irShown.ir_index ? ': ' + irShown.ir_index : typeof selectedIndices !== 'undefined' && selectedIndices[0] ? ': ' + selectedIndices[0] + ' ' + document.getElementById('layerYearSel').value : '') });
+mapStack.add({ key: 'ir_change', tab: 'Infrared', rank: 20, op: 0.9, swatch: 'linear-gradient(90deg, #d7191c, #fdae61, #1a9641)', name: () => 'Change between two dates' + (irShown.ir_change ? ': ' + irShown.ir_change : '') });
+mapStack.add({ key: 'ir_trend', tab: 'Infrared', rank: 30, op: 0.6, swatch: 'linear-gradient(90deg, #1a9850, #ffffbf, #d73027)', name: () => 'Condition trend' + (irShown.ir_trend ? ': ' + irShown.ir_trend : '') });
 const drawControl = new L.Control.Draw({
   draw: { polygon: { allowIntersection: false, showArea: true }, polyline: false, circle: false, circlemarker: false, marker: false, rectangle: true },
   edit: { featureGroup: drawnItems, remove: false }
@@ -2781,6 +2784,7 @@ function poiRemove(id) {
 }
 function poiChanged() {
   renderPoiList();
+  mapStack.refresh('pois');
   if (typeof v3dPoisPlace === 'function' && v3d && !v3dDlg.hidden) v3dPoisPlace();
 }
 function renderPoiList() {
@@ -2827,6 +2831,19 @@ map.on('click', (e) => {
 });
 pois.forEach(poiAddMarker);
 renderPoiList();
+// The points as a layer too: a dot under each flag, named, so they're listed
+// in the Layers panel and go into a Louped site when given the loupe tick.
+map.createPane('poisPane');
+map.getPane('poisPane').style.zIndex = 646;
+mapStack.add({ key: 'pois', tab: 'Points of interest', rank: 3, op: 1, on: true, pane: 'poisPane', swatch: '#ffffff', name: 'Points of interest',
+  notes: 'The points you put on the map, each with its name.',
+  available: () => pois.length > 0,
+  draw: async (pane) => {
+    const renderer = L.canvas({ pane });
+    const marks = pois.map(p => L.circleMarker([p.lat, p.lng], { pane, renderer, interactive: false, radius: 4, color: '#111', weight: 1.5, fillColor: '#fff', fillOpacity: 1 })
+      .bindTooltip(poiEsc(p.name)));
+    return { layer: L.layerGroup(marks), note: pois.length + ' point' + (pois.length === 1 ? '' : 's') + '.' };
+  } });
 
 function clearResults() {
   lastRows = lastValid = lastMonthRows = lastAreaSeries = lastIndexSeries = lastIndexCompareArea = null;
@@ -2971,6 +2988,7 @@ function showIndexLayers() {
           const layer = L.tileLayer(mapId.urlFormat, { pane: 'stk_ir_index', opacity: effectiveLayerOpacity(), maxNativeZoom: 20, maxZoom: 22 });
           layer.addTo(map);
           indexMapLayers.push(layer);
+          irShown.ir_index = indexName + ' ' + year + (seasonStart !== 1 || seasonEnd !== 12 ? ', ' + MONTH_NAMES[seasonStart - 1] + '–' + MONTH_NAMES[seasonEnd - 1] : '');
           mapStack.present('ir_index', true);
           mapStack.render();
           drawnItems.bringToFront();
@@ -3238,6 +3256,7 @@ function showChangeLayers() {
           const layer = L.tileLayer(mapId.urlFormat, { pane: 'stk_ir_change', maxNativeZoom: 20, maxZoom: 22 });
           layer.addTo(map);
           changeLayers.push(layer);
+          irShown.ir_change = indexName + ', ' + fmtLongDate(beforeDate) + ' to ' + fmtLongDate(afterDate) + ' (images within ' + days + ' days of each)';
           mapStack.present('ir_change', true);
           drawnItems.bringToFront();
         });
@@ -4314,6 +4333,7 @@ function showConditionResults(area, s, trendRows, res, series, images, ctrl) {
     images.trendClass.getMapId({ min: 1, max: 3, palette: [TREND_COLORS.improving, TREND_COLORS.stable, TREND_COLORS.declining].map(x => x.slice(1)) }, (m, err) => {
       if (err || !m || lastCondition.area !== area) return;
       condKindLayers.trend_map = L.tileLayer(m.urlFormat, { pane: 'stk_ir_trend', maxNativeZoom: 20, maxZoom: 22 });
+      irShown.ir_trend = (s.trendIndex ? s.trendIndex + ' ' : '') + s.years[0] + '–' + s.years[s.years.length - 1] + ', ' + area.name;
       if (condIsShown('trend_map')) { condKindLayers.trend_map.addTo(map); mapStack.present('ir_trend', true); }
     });
   }
@@ -11476,6 +11496,7 @@ const LOUPED_LICENCES = {
   'phys_slides': Object.assign({ attribution: '© GNS Science 2023 (QMAP 1:250 000, 4th ed.)' }, LIC_CCBY4),
   'phys_esc': { share: 'unclear', licence: 'not stated', note: 'MPI\'s Erosion Susceptibility Classification, built on the NZLRI (© Landcare Research); MPI publishes it with no licence. Landcare\'s own NZLRI layers are under the Landcare Data Use Licence, which bars passing them on.' },
   'phys_luc': { share: 'unclear', licence: 'not stated', note: 'LUC classes from MPI\'s Erosion Susceptibility Classification, built on the NZLRI (© Landcare Research); MPI publishes it with no licence. Landcare\'s own NZLRI layers are under the Landcare Data Use Licence, which bars passing them on.' },
+  'pois': { share: 'yes', licence: 'your own points', note: 'Points put on the map in inferrd. by its user.' },
   'lidar': Object.assign({ attribution: 'Derived from LINZ LiDAR, Toitū Te Whenua' }, LIC_CCBY4),
   'lidar_contours': Object.assign({ attribution: 'Derived from LINZ LiDAR, Toitū Te Whenua' }, LIC_CCBY4),
   'lidar_emergents': Object.assign({ attribution: 'Derived from LINZ LiDAR, Toitū Te Whenua' }, LIC_CCBY4),
