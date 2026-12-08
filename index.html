@@ -1727,7 +1727,7 @@ table.stats-table tr:last-child td { border-bottom: none; }
 const WORKER_URL = 'https://inferrd-auth.rutherfordecology.workers.dev';
 const EE_PROJECT = 'inferrd-508920';
 
-const APP_VERSION = 'v0.112.0';
+const APP_VERSION = 'v0.113.0';
 document.getElementById('verTag').textContent = APP_VERSION;
 
 /* ── Cache folder ──────────────────────────────────────────────────────
@@ -11780,7 +11780,8 @@ async function loupedBuild(doc, say, keys) {
     if (lic.share !== 'yes') unclear.push({ name: d.name, licence: lic.licence, note: lic.note || '' });
     const id = loupedId(d.ref ? s.key.slice(4) : s.key) + (layers.some(x => x.id === loupedId(d.ref ? s.key.slice(4) : s.key)) ? '-' + layers.length : '');
     put('layers/' + id + '.geojson', JSON.stringify({ type: 'FeatureCollection', features }));
-    layers.push({ id, name: d.name, group: d.group || '', file: 'layers/' + id + '.geojson', on: true, opacity: s.op, style, legend: d.legend, notes: d.notes, source, features: features.length });
+    layers.push(Object.assign({ id, name: d.name, group: d.group || '', file: 'layers/' + id + '.geojson', on: true, opacity: s.op, style, legend: d.legend, notes: d.notes, source, features: features.length },
+      s.key === 'pois' ? { flags: true } : {})); // shown as named flags in Louped's 3D view
   }
   // occurd. records, with their coordinates (files added before inferrd
   // v0.62.0 didn't keep them: add those again)

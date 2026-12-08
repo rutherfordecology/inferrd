@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.113.0 — 2026-12-08
+
+- **Louped viewer v0.20.0: flags in 3D.** Points of interest sent to a
+  client site (the Points of interest layer with the loupe tick) now stand
+  up from the 3D model as named white flags on poles, as in inferrd.'s own
+  3D view, on the ground or the tree tops as the model shows. A **Flags**
+  switch in the 3D bar turns them off and on (remembered on that device);
+  it only appears when the site has points. Sites pick this up when next
+  updated from inferrd.
+
 ## v0.112.0 — 2026-12-08
 
 - **Points of interest go into Louped sites.** The points you put on the

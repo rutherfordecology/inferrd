@@ -201,6 +201,7 @@ input[type=search] { width: 100%; font: 12.5px var(--f-body); color: var(--ink);
     <label>Height × <input type="range" id="v3dExag" min="1" max="5" step="0.5" value="1"><span id="v3dExagVal">1×</span></label>
     <label><input type="checkbox" id="v3dSides"> Sides</label>
     <label><input type="checkbox" id="v3dDark"> Dark</label>
+    <label id="v3dFlagsLbl" hidden title="The points of interest, as named flags on poles"><input type="checkbox" id="v3dFlags"> Flags</label>
     <button class="btn" type="button" id="v3dLayersBtn" aria-pressed="false" aria-controls="v3dLayers" title="Choose the layers draped over the model">Layers</button>
     <button class="btn" type="button" id="v3dClose">Close</button>
   </div>
@@ -210,7 +211,7 @@ input[type=search] { width: 100%; font: 12.5px var(--f-body); color: var(--ink);
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js"></script>
 <script>
-const VIEWER_VERSION = 'v0.19.0';
+const VIEWER_VERSION = 'v0.20.0';
 const LOOKLIKE = 'https://occurd.rutherfordecology.co.nz/looklike/';
 const CAMERA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg>';
 const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -403,7 +404,7 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
           swatch: 'background:' + (cols.length > 1 ? 'linear-gradient(90deg,' + cols.join(',') + ')' : cols[0] || '#888') });
         return;
       }
-      L_.push({ key, name: l.name, group: l.group || 'Layers', on: l.on !== false, op: l.opacity ?? 1, kind: 'vector', fc: p.layerFc[i], style: l.style, notes: l.notes, legend: l.legend || [], src: l.source, pack: p });
+      L_.push({ key, name: l.name, group: l.group || 'Layers', on: l.on !== false, op: l.opacity ?? 1, kind: 'vector', fc: p.layerFc[i], style: l.style, notes: l.notes, legend: l.legend || [], src: l.source, pack: p, flags: !!l.flags });
     });
   });
   map.on('zoomend', () => L_.filter(e => e.kind === 'image').forEach(e => e.layer.eachLayer(o => { const el = o.getElement(); if (el) el.style.imageRendering = map.getZoom() >= 19 ? 'pixelated' : ''; })));
@@ -579,8 +580,14 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
   function setup3d(TER) {
     const $3 = (id) => document.getElementById(id);
     const el = $3('v3d'), view = $3('v3dView'), msg = $3('v3dMsg');
-    const v3o = { model: 'dem', exag: 1, sides: true, dark: false };
-    try { v3o.sides = localStorage.getItem('louped.v3dSides') !== '0'; v3o.dark = localStorage.getItem('louped.v3dDark') === '1'; } catch (e) {}
+    const v3o = { model: 'dem', exag: 1, sides: true, dark: false, flags: true };
+    try { v3o.sides = localStorage.getItem('louped.v3dSides') !== '0'; v3o.dark = localStorage.getItem('louped.v3dDark') === '1'; v3o.flags = localStorage.getItem('louped.v3dFlags') !== '0'; } catch (e) {}
+    // Points of interest (a layer the package marks flags: true) stand up
+    // from the model as named flags on poles, as in inferrd.'s own 3D view.
+    const FLAGS = L_.filter(e => e.flags && e.fc).flatMap(e => e.fc.features.filter(f => f.geometry && f.geometry.type === 'Point')
+      .map(f => ({ lng: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], name: String((f.properties || {})._label || (f.properties || {}).name || '').trim() })));
+    const FLAG_PX = 22, POLE_FRAC = 0.1; // flag height on screen; pole height as a share of the model's width
+    $3('v3dFlagsLbl').hidden = !FLAGS.length;
     const bg = () => v3o.dark ? 0x000000 : 0xdfe6ea, wire = () => v3o.dark ? 0xc8c8c8 : 0x000000;
     const say = (t) => { msg.hidden = !t; msg.textContent = t || ''; };
     const hasDsm = TER.every(t => t.dsm);
@@ -838,6 +845,55 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
       return w;
     }
     function clear() { v3.group.children.slice().forEach(m => { v3.group.remove(m); m.geometry.dispose(); if (m.material.map) m.material.map.dispose(); m.material.dispose(); }); }
+    // A white flag with the name, square at the pole and round at the end
+    function flagSprite(name) {
+      const r = 2, fs = 12 * r, padX = 6 * r, h = FLAG_PX * r;
+      const cv = document.createElement('canvas'), ctx = cv.getContext('2d');
+      const font = '600 ' + fs + 'px system-ui, sans-serif';
+      ctx.font = font;
+      cv.width = Math.ceil(ctx.measureText(name).width + padX + h / 2 + padX / 2); cv.height = h;
+      ctx.font = font;
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(cv.width - h / 2, 0); ctx.arc(cv.width - h / 2, h / 2, h / 2, -Math.PI / 2, Math.PI / 2); ctx.lineTo(0, h); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#333'; ctx.textBaseline = 'middle';
+      ctx.fillText(name, padX, h / 2 + r * 0.5);
+      const tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, sizeAttenuation: false, depthTest: false, transparent: true, opacity: 0.85 }));
+      s.center.set(0, 1); // hangs from the top of the pole
+      s.renderOrder = 10;
+      s.userData.aspect = cv.width / cv.height; s.userData.hpx = cv.height / r;
+      return s;
+    }
+    function flagsClear() {
+      if (!v3 || !v3.flags) return;
+      v3.flags.children.slice().forEach(o => { v3.flags.remove(o); if (!o.isSprite) o.geometry.dispose(); if (o.material.map) o.material.map.dispose(); o.material.dispose(); });
+    }
+    // On the model's surface under each point, the pole scaled with Height ×
+    function flagsPlace() {
+      flagsClear();
+      if (!v3 || !v3.S || !v3o.flags) return 0;
+      let n = 0;
+      FLAGS.forEach(p => {
+        const [X, Y] = toNz(p.lng, p.lat);
+        const d = v3.S.find(d => X >= d.g.x0 && X <= d.g.x1 && Y >= d.g.y0 && Y <= d.g.y1);
+        const z = d ? heightAt(d, d[v3.model], X, Y) : NaN;
+        if (z !== z) return;
+        const x = X - v3.cx, zz = -(Y - v3.cy), y0 = (z - v3.zBase) * v3o.exag, y1 = y0 + v3.pole;
+        const pole = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x, y0, zz), new THREE.Vector3(x, y1, zz)]), new THREE.LineBasicMaterial({ color: 0xffffff }));
+        const s = flagSprite(p.name || 'Point');
+        s.position.set(x, y1, zz);
+        v3.flags.add(pole, s);
+        n++;
+      });
+      flagsScale();
+      return n;
+    }
+    // Flags keep FLAG_PX on screen at any distance
+    function flagsScale() {
+      if (!v3 || !v3.flags || !v3.flags.children.length) return;
+      const H = view.clientHeight || 600, k = 2 / H / v3.camera.projectionMatrix.elements[5];
+      v3.flags.children.forEach(o => { if (o.isSprite) o.scale.set(o.userData.hpx * o.userData.aspect * k, o.userData.hpx * k, 1); });
+    }
 
     async function build() {
       const my = ++run, live = () => my === run && !el.hidden;
@@ -865,6 +921,8 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
         const span = Math.max(x1 - x0, y1 - y0), yBase = -Math.max(0.25 * (zTop - zBase), 0.04 * span);
         S.forEach(d => { const w = sides(d, d[model], cx, cy, zBase, yBase); if (w) v3.group.add(w); });
         v3.group.scale.y = v3o.exag;
+        v3.S = S; v3.pole = POLE_FRAC * span;
+        const nFlags = flagsPlace();
         if (!v3.span) {
           v3.span = span;
           v3.camera.near = span / 1000; v3.camera.far = span * 20; v3.camera.updateProjectionMatrix();
@@ -877,6 +935,7 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
         $3('v3dFoot').innerHTML = 'Drag to turn, right-drag (or two fingers) to move, scroll or pinch to zoom. ' +
           'Heights: LiDAR, ' + [...new Set(S.map(d => d.t.survey))].map(esc).join('; ') + ' (Toitū Te Whenua LINZ, CC BY 4.0). ' +
           'Draped: ' + (u.length ? u.map(esc).join(', ') + ', over the base map' : 'the base map') + '. Choose what is draped with Layers above. ' +
+          (nFlags ? 'Flags: the points of interest, on poles ' + Math.round(v3.pole) + ' m above the ' + (model === 'dsm' ? 'surface' : 'ground') + '. ' : '') +
           (f.length ? 'Couldn\'t copy ' + f.map(esc).join(', ') + '. ' : '') + (c.length ? 'Tiles: ' + c.join('; ') + '.' : '');
       } catch (e) {
         if (my === run) say('Couldn\'t draw the 3D view: ' + (e && e.message || e));
@@ -884,7 +943,7 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
     }
     function sync() {
       el.querySelectorAll('[data-model]').forEach(b => { b.setAttribute('aria-pressed', String(b.dataset.model === (hasDsm ? v3o.model : 'dem'))); b.disabled = b.dataset.model === 'dsm' && !hasDsm; });
-      $3('v3dSides').checked = v3o.sides; $3('v3dDark').checked = v3o.dark;
+      $3('v3dSides').checked = v3o.sides; $3('v3dDark').checked = v3o.dark; $3('v3dFlags').checked = v3o.flags;
       $3('v3dExag').value = v3o.exag; $3('v3dExagVal').textContent = v3o.exag + '×';
     }
     async function open() {
@@ -897,11 +956,11 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
         renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
         renderer.outputEncoding = THREE.sRGBEncoding;
         renderer.setClearColor(bg());
-        const scene = new THREE.Scene(), group = new THREE.Group(); scene.add(group);
+        const scene = new THREE.Scene(), group = new THREE.Group(), flags = new THREE.Group(); scene.add(group, flags);
         const camera = new THREE.PerspectiveCamera(40, 1, 1, 1e5);
         const controls = new THREE.OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.49; // not under the ground
-        v3 = { renderer, scene, group, camera, controls, span: 0, raf: 0 };
+        v3 = { renderer, scene, group, flags, camera, controls, span: 0, raf: 0 };
         renderer.domElement.addEventListener('webglcontextlost', ev => { ev.preventDefault(); cancelAnimationFrame(v3.raf); run++; say('The 3D view ran out of graphics memory. Close it and open it again.'); });
         new ResizeObserver(() => { const w = view.clientWidth, h = view.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }).observe(view);
         view.insertBefore(renderer.domElement, msg);
@@ -915,7 +974,7 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
         });
       }
       cancelAnimationFrame(v3.raf);
-      const tick = () => { v3.raf = requestAnimationFrame(tick); v3.controls.update(); v3.renderer.render(v3.scene, v3.camera); };
+      const tick = () => { v3.raf = requestAnimationFrame(tick); v3.controls.update(); flagsScale(); v3.renderer.render(v3.scene, v3.camera); };
       tick();
       v3.span = 0; // frame the model afresh each time it opens
       if (!$3('v3dLayers').hidden) renderDrape();
@@ -978,7 +1037,8 @@ const paras = (text) => String(text || '').split(/\n\s*\n/).map(p => p.trim()).f
     $3('v3dClose').addEventListener('click', close);
     document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !el.hidden) close(); });
     el.querySelectorAll('[data-model]').forEach(b => b.addEventListener('click', () => { if (b.disabled || v3o.model === b.dataset.model) return; v3o.model = b.dataset.model; sync(); say('Building the model…'); build(); }));
-    $3('v3dExag').addEventListener('input', ev => { v3o.exag = Number(ev.target.value); $3('v3dExagVal').textContent = v3o.exag + '×'; if (v3) v3.group.scale.y = v3o.exag; });
+    $3('v3dExag').addEventListener('input', ev => { v3o.exag = Number(ev.target.value); $3('v3dExagVal').textContent = v3o.exag + '×'; if (v3) { v3.group.scale.y = v3o.exag; flagsPlace(); } });
+    $3('v3dFlags').addEventListener('change', ev => { v3o.flags = ev.target.checked; try { localStorage.setItem('louped.v3dFlags', v3o.flags ? '1' : '0'); } catch (e) {} flagsPlace(); });
     $3('v3dSides').addEventListener('change', ev => { v3o.sides = ev.target.checked; try { localStorage.setItem('louped.v3dSides', v3o.sides ? '1' : '0'); } catch (e) {} if (v3) v3.group.children.forEach(m => { if (m.userData.sides) m.visible = v3o.sides; }); });
     $3('v3dDark').addEventListener('change', ev => { v3o.dark = ev.target.checked; try { localStorage.setItem('louped.v3dDark', v3o.dark ? '1' : '0'); } catch (e) {} if (v3) { v3.renderer.setClearColor(bg()); v3.group.children.forEach(m => { if (m.userData.sides) m.material.color.setHex(wire()); }); } });
   }
