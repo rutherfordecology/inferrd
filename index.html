@@ -909,7 +909,7 @@ table.stats-table tr:last-child td { border-bottom: none; }
         <label class="rpt-drop" id="inLayerDrop" title="A GeoJSON, KML, KMZ or GPX file from this computer, such as client boundaries or GPS tracks"><strong>Drop GeoJSON, KML, KMZ or GPX here</strong><br>or click to choose them<input type="file" id="inLayerFile" accept=".geojson,.json,.kml,.kmz,.gpx" multiple></label>
         <div class="in-head" id="inLayerHead"></div>
         <div id="inLayerList"></div>
-        <div class="field-hint" style="margin:6px 0 0;">Each file becomes a private layer on the map, listed with the reference layers. A GPX file's tracks and routes come in as lines, and each waypoint as a small circle; a file of numbered waypoints only, such as a trapline, also gets them joined in number order. Private layers stay in this browser: never uploaded, and never in Export for Louped or other packages.</div>
+        <div class="field-hint" style="margin:6px 0 0;">Each file becomes a private layer on the map, listed with the reference layers. A GPX file's tracks and routes come in as lines, and each waypoint as a small circle; a file of numbered waypoints only, such as a trapline, also gets them joined in number order. Private layers stay in this browser: never uploaded, and in a client site only when given the loupe tick in the Layers panel.</div>
       </div>
     </div>
 
@@ -1727,7 +1727,7 @@ table.stats-table tr:last-child td { border-bottom: none; }
 const WORKER_URL = 'https://inferrd-auth.rutherfordecology.workers.dev';
 const EE_PROJECT = 'inferrd-508920';
 
-const APP_VERSION = 'v0.110.0';
+const APP_VERSION = 'v0.111.0';
 document.getElementById('verTag').textContent = APP_VERSION;
 
 /* ── Cache folder ──────────────────────────────────────────────────────
@@ -11688,13 +11688,26 @@ async function loupedBuild(doc, say, keys) {
     if (!d) continue;
     say('Preparing ' + d.name + '…');
     let features = [], style = null, source;
-    const lic = loupedLicence(d.ref ? 'occurd:' + s.key.slice(4) : s.key);
+    let lic = loupedLicence(d.ref ? 'occurd:' + s.key.slice(4) : s.key);
     if (lic.share === 'no') { left.push({ name: d.name, reason: lic.licence + ': ' + lic.note }); continue; }
     if (d.ref) {
       const l = reg && reg.layers.find(x => 'ref_' + x.id === s.key);
       if (!l || !window._layersFeaturesIn) { left.push({ name: d.name, reason: 'occurd.\'s layers aren\'t loaded' }); continue; }
-      // Private layers (client boundaries kept in this browser) are never packaged.
-      if (l.private) { left.push({ name: d.name, reason: 'a private layer: kept in this browser, never packaged' }); continue; }
+      // A private layer (a file kept in this browser) goes in like any other
+      // when it has the loupe tick: its features are already here.
+      if (l.private) {
+        if (!keys && !(window.mapPick && window.mapPick.has(s.key))) { left.push({ name: d.name, reason: 'a private layer without the loupe tick' }); continue; }
+        features = clipFeatures(l.fc.features.map(f => {
+          const props = loupedProps(f.properties || {}), lab = (l.labelFields || []).map(k => (f.properties || {})[k]).filter(v => v != null && String(v).trim() !== '').join(' | ');
+          if (lab) props._label = lab;
+          return { type: 'Feature', geometry: f.geometry, properties: props };
+        }));
+        if (!features.length) { left.push({ name: d.name, reason: 'nothing within ' + LOUPED_CLIP_KM + ' km of the areas' }); continue; }
+        lic = { share: 'yes', licence: 'your own file', note: 'From ' + l.file + ', a file added to inferrd. by its user.' };
+        style = { c: l.color, w: 2, o: 1, f: l.color, fo: 0.15 };
+        source = 'private:' + l.id;
+        addSource({ key: source, name: l.name, attribution: '', note: lic.note, licence: lic.licence, licenceUrl: null, share: 'yes' });
+      } else {
       const seen = new Set();
       try {
         // Asked for over the clip area (areas + LOUPED_CLIP_KM), so features near
@@ -11716,6 +11729,7 @@ async function loupedBuild(doc, say, keys) {
       style = { c: l.color, w: 2, o: 1, f: l.color, fo: 0.15 };
       source = 'occurd:' + l.id;
       addSource({ key: source, name: l.name, attribution: lic.attribution || l.attribution || '', note: [l.notes, lic.note].filter(Boolean).join(' '), licence: lic.licence, licenceUrl: lic.licenceUrl || null, share: lic.share });
+      }
     } else {
       const v = loupedVectorsInPane(s.pane);
       features = clipFeatures(v.features);
@@ -16041,7 +16055,7 @@ document.getElementById('exportIndexCompareCsvBtn').addEventListener('click', ()
         (window._layersAddPrivate ?
           '<div style="margin-top:6px;">' +
             priv.map(l => '<div style="display:flex;gap:6px;align-items:center;"><span style="flex:1;min-width:0;">' + escHtml(l.name) + ' <span style="color:var(--text3);">(private)</span></span><a href="#" data-unpriv="' + escHtml(l.id) + '" title="Remove this private layer from this browser">remove</a></div>').join('') +
-            '<div style="color:var(--text3);margin-top:3px;">Add private layers (a GeoJSON, KML or KMZ from this computer) on the <a href="#" data-go="inputs">Inputs</a> tab. They stay in this browser: never uploaded, and never in Export for Louped or other packages.</div>' +
+            '<div style="color:var(--text3);margin-top:3px;">Add private layers (a GeoJSON, KML or KMZ from this computer) on the <a href="#" data-go="inputs">Inputs</a> tab. They stay in this browser: never uploaded, and in a client site only when given the loupe tick in the Layers panel.</div>' +
             (err ? '<div style="color:var(--red);margin-top:4px;">' + escHtml(err) + '</div>' : '') +
           '</div>' : '');
       return;

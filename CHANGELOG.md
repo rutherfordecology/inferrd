@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.111.0 — 2026-12-08
+
+- **Private layers go into Louped sites when ticked.** A private layer
+  with the loupe tick in the Layers panel used to be left out every time;
+  now it goes across like any other ticked layer, so traplines from a GPX
+  can sit on the client site with the areas and LiDAR. Without the tick it
+  stays out. It is cut to the areas like the other layers, keeps its
+  names as labels, and is listed in the sources as your own file.
+
 ## v0.110.0 — 2026-12-08
 
 - **GPX waypoints come in too.** A GPX of waypoints only, such as a
