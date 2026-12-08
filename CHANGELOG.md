@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.109.0 — 2026-12-08
+
+- **GPX files as private layers.** The Layers box on the Inputs tab now
+  takes GPX as well as GeoJSON, KML and KMZ, so GPS tracks can sit on the
+  map beside the LiDAR tall trees. Each track or route becomes a line named
+  as in the file; waypoints are points, which private layers don't draw,
+  so they are left out.
+
 ## v0.108.0 — 2026-12-04
 
 - **Cut an area by some classes of a reference layer.** In the ✂ dialog,

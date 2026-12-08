@@ -906,10 +906,10 @@ table.stats-table tr:last-child td { border-bottom: none; }
 
       <div class="sidebar-section">
         <div class="section-label">3 · Layers</div>
-        <label class="rpt-drop" id="inLayerDrop" title="A GeoJSON, KML or KMZ file from this computer, such as client boundaries"><strong>Drop GeoJSON, KML or KMZ here</strong><br>or click to choose them<input type="file" id="inLayerFile" accept=".geojson,.json,.kml,.kmz" multiple></label>
+        <label class="rpt-drop" id="inLayerDrop" title="A GeoJSON, KML, KMZ or GPX file from this computer, such as client boundaries or GPS tracks"><strong>Drop GeoJSON, KML, KMZ or GPX here</strong><br>or click to choose them<input type="file" id="inLayerFile" accept=".geojson,.json,.kml,.kmz,.gpx" multiple></label>
         <div class="in-head" id="inLayerHead"></div>
         <div id="inLayerList"></div>
-        <div class="field-hint" style="margin:6px 0 0;">Each file becomes a private layer on the map, listed with the reference layers. Private layers stay in this browser: never uploaded, and never in Export for Louped or other packages.</div>
+        <div class="field-hint" style="margin:6px 0 0;">Each file becomes a private layer on the map, listed with the reference layers. A GPX file's tracks and routes come in as lines (its waypoints are left out). Private layers stay in this browser: never uploaded, and never in Export for Louped or other packages.</div>
       </div>
     </div>
 
@@ -1727,7 +1727,7 @@ table.stats-table tr:last-child td { border-bottom: none; }
 const WORKER_URL = 'https://inferrd-auth.rutherfordecology.workers.dev';
 const EE_PROJECT = 'inferrd-508920';
 
-const APP_VERSION = 'v0.108.0';
+const APP_VERSION = 'v0.109.0';
 document.getElementById('verTag').textContent = APP_VERSION;
 
 /* ── Cache folder ──────────────────────────────────────────────────────
@@ -11156,16 +11156,37 @@ async function areaTakeKml(files, say = setStatus) {
 }
 // Private layers (a file from this computer), through occurd.'s layers.js.
 // They sit with the reference layers, so those have to be unlocked first.
+// A GPX file's tracks and routes → a GeoJSON file of lines, one feature per
+// track or route (its segments kept apart), so the shared private-layer
+// reader takes it like any other. Waypoints are points, which it drops.
+async function gpxToGeojsonFile(file) {
+  const doc = new DOMParser().parseFromString(await file.text(), 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length) throw new Error('not a readable GPX file');
+  const kids = (el, tag) => [...el.getElementsByTagNameNS('*', tag)];
+  const childText = (el, tag) => { const c = [...el.children].find(x => x.localName === tag); return c ? c.textContent.trim() : ''; };
+  const pts = (els) => els.map(p => [+p.getAttribute('lon'), +p.getAttribute('lat')]).filter(([x, y]) => isFinite(x) && isFinite(y));
+  const features = [];
+  const push = (el, kind, n, lines) => {
+    lines = lines.filter(l => l.length > 1);
+    if (!lines.length) return;
+    features.push({ type: 'Feature', properties: { name: childText(el, 'name') || kind + ' ' + n, kind },
+      geometry: lines.length === 1 ? { type: 'LineString', coordinates: lines[0] } : { type: 'MultiLineString', coordinates: lines } });
+  };
+  kids(doc, 'trk').forEach((t, i) => push(t, 'Track', i + 1, kids(t, 'trkseg').map(sg => pts(kids(sg, 'trkpt')))));
+  kids(doc, 'rte').forEach((r, i) => push(r, 'Route', i + 1, [pts(kids(r, 'rtept'))]));
+  if (!features.length) throw new Error('no tracks or routes in it' + (kids(doc, 'wpt').length ? ' (only waypoints, which can\'t be a layer)' : ''));
+  return new File([JSON.stringify({ type: 'FeatureCollection', features })], file.name.replace(/\.gpx$/i, '') + '.geojson', { type: 'application/geo+json' });
+}
 async function inputsAddLayers(files, say) {
   const P = window.inferrdPriv;
   if (!P || !P.ready()) { say('error', 'Unlock the reference layers on the Layers tab first: private layers are listed with them.'); return; }
-  const ok = files.filter(f => /\.(km[lz]|geojson|json)$/i.test(f.name)), other = files.filter(f => !/\.(km[lz]|geojson|json)$/i.test(f.name));
+  const ok = files.filter(f => /\.(km[lz]|geojson|json|gpx)$/i.test(f.name)), other = files.filter(f => !/\.(km[lz]|geojson|json|gpx)$/i.test(f.name));
   const added = [], problems = [];
   for (const f of ok) {
     say('info', 'Reading ' + f.name + '…');
-    try { await P.add(f); added.push(f.name); } catch (err) { problems.push('Couldn\'t add ' + f.name + ': ' + (err && err.message ? err.message : err)); }
+    try { await P.add(/\.gpx$/i.test(f.name) ? await gpxToGeojsonFile(f) : f); added.push(f.name); } catch (err) { problems.push('Couldn\'t add ' + f.name + ': ' + (err && err.message ? err.message : err)); }
   }
-  if (other.length) problems.push('Not read as layers: ' + other.map(f => f.name).join(', ') + ' (GeoJSON, KML or KMZ only)');
+  if (other.length) problems.push('Not read as layers: ' + other.map(f => f.name).join(', ') + ' (GeoJSON, KML, KMZ or GPX only)');
   if (added.length) say('success', 'Added ' + added.join(', ') + (added.length === 1 ? ' as a private layer.' : ' as private layers.'));
   if (problems.length) say(added.length ? 'warning' : 'error', problems.join('. ') + '.');
 }
@@ -11180,7 +11201,7 @@ function inputsSay(kind, msg) {
   el.textContent = msg;
   el.style.display = msg ? 'block' : 'none';
 }
-const inKind = (f) => /\.km[lz]$/i.test(f.name) ? 'area' : /\.(csv|txt|zip)$/i.test(f.name) ? 'occurd' : /\.(geojson|json)$/i.test(f.name) ? 'layer' : null;
+const inKind = (f) => /\.km[lz]$/i.test(f.name) ? 'area' : /\.(csv|txt|zip)$/i.test(f.name) ? 'occurd' : /\.(geojson|json|gpx)$/i.test(f.name) ? 'layer' : null;
 async function inputsTake(files, as) {
   if (!files.length) return;
   const msgs = [], rank = { '': 0, success: 1, warning: 2, error: 3 };
@@ -11194,7 +11215,7 @@ async function inputsTake(files, as) {
     if (of('occurd').length) { await rptTakeFiles(of('occurd'), say); bioSync(); }
     if (of('layer').length) await inputsAddLayers(of('layer'), say);
   } catch (err) { say('error', err && err.message ? err.message : String(err)); }
-  if (other.length) say('warning', 'Not read: ' + other.map(f => f.name).join(', ') + ' (KML, KMZ, CSV or GeoJSON only).');
+  if (other.length) say('warning', 'Not read: ' + other.map(f => f.name).join(', ') + ' (KML, KMZ, CSV, GeoJSON or GPX only).');
   inputsSay(worst, msgs.join(' '));
   inputsRender();
 }
